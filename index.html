@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Minecraft 地图生成器 · OSM → 存档</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<link rel="stylesheet" href="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.17.0/dist/leaflet-geoman.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.17.0/dist/leaflet-geoman.min.js"></script>
+
+<style>
+  :root {
+    --bg: #0b0e14;
+    --bg-soft: #11151f;
+    --panel: #131926;
+    --line: #222b3d;
+    --text: #e6edf7;
+    --muted: #8b98ad;
+    --accent: #4f9cf9;
+    --accent-2: #35d39a;
+    --danger: #ff6b6b;
+    --warn: #ffc857;
+    --radius: 14px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    height: 100%;
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    overflow: hidden;
+  }
+
+  header {
+    height: 56px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 18px;
+    background: linear-gradient(180deg, #111725 0%, #0d1119 100%);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: .3px;
+  }
+
+  .brand .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent-2);
+    box-shadow: 0 0 12px rgba(53, 211, 154, .9);
+  }
+
+  .brand small {
+    color: var(--muted);
+    font-weight: 400;
+    margin-left: 6px;
+    font-size: 12px;
+  }
+
+  .status {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12px; color: var(--muted);
+    padding: 6px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: #0f1420;
+  }
+
+  .status i {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: #5a6478; display: inline-block;
+  }
+
+  .status.online i { background: var(--accent-2); box-shadow: 0 0 10px var(--accent-2); }
+  .status.running i { background: var(--warn); box-shadow: 0 0 10px var(--warn); animation: pulse 1.1s infinite; }
+  .status.error i { background: var(--danger); box-shadow: 0 0 10px var(--danger); }
+
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+
+  main {
+    height: calc(100vh - 56px);
+    display: grid;
+    grid-template-columns: 70% 30%;
+  }
+
+  #map {
+    height: 100%;
+    background: #0a0d13;
+    border-right: 1px solid var(--line);
+  }
+
+  /* OSM 标准瓦片用滤镜反成深色，避免依赖商业底图 API key */
+  .leaflet-tile-pane {
+    filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.88) saturate(0.62);
+  }
+
+  #map.no-filter .leaflet-tile-pane { filter: none; }
+
+  .leaflet-control-attribution {
+    background: rgba(10,14,20,.7) !important;
+    color: #6d798d !important;
+  }
+  .leaflet-control-attribution a { color: #8b98ad !important; }
+
+  aside {
+    height: 100%;
+    overflow-y: auto;
+    padding: 16px 16px 40px;
+    background: var(--bg-soft);
+  }
+
+  aside::-webkit-scrollbar, #log::-webkit-scrollbar { width: 9px; }
+  aside::-webkit-scrollbar-thumb, #log::-webkit-scrollbar-thumb {
+    background: #263145; border-radius: 8px;
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 14px;
+    margin-bottom: 14px;
+  }
+
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: var(--muted);
+    display: flex; align-items: center; gap: 8px;
+  }
+
+  .card h2 span.n {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 18px; height: 18px; border-radius: 6px;
+    background: #1b2436; color: var(--accent); font-size: 11px;
+  }
+
+  label.field {
+    display: block;
+    margin-bottom: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  label.field span { display: block; margin-bottom: 5px; }
+
+  input[type="text"], input[type="number"], select {
+    width: 100%;
+    padding: 9px 10px;
+    font-size: 13px;
+    color: var(--text);
+    background: #0c111b;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    outline: none;
+    transition: border-color .15s, box-shadow .15s;
+    font-family: inherit;
+  }
+
+  input:focus, select:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(79,156,249,.15);
+  }
+
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+  .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 2px; }
+
+  .check {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12.5px; color: var(--text);
+    background: #0c111b;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 8px 10px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .check input { accent-color: var(--accent); margin: 0; }
+
+  .bbox-box {
+    font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.7;
+    color: #b9c6db;
+    background: #0a0f18;
+    border: 1px dashed #2a3549;
+    border-radius: 10px;
+    padding: 10px;
+    word-break: break-all;
+  }
+
+  .bbox-box b { color: var(--accent); font-weight: 600; }
+
+  .hint { font-size: 11.5px; color: #6d798d; line-height: 1.6; margin-top: 8px; }
+
+  button {
+    width: 100%;
+    padding: 12px;
+    font-size: 14px;
+    font-weight: 600;
+    font-family: inherit;
+    color: #06121f;
+    background: linear-gradient(180deg, #6fb0ff 0%, #4f9cf9 100%);
+    border: 0;
+    border-radius: 11px;
+    cursor: pointer;
+    transition: transform .08s, filter .15s;
+  }
+
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:active:not(:disabled) { transform: translateY(1px); }
+
+  button:disabled {
+    cursor: not-allowed;
+    color: #7d8aa1;
+    background: #1a2231;
+    border: 1px solid var(--line);
+  }
+
+  button.ghost {
+    background: #0c111b;
+    color: var(--muted);
+    border: 1px solid var(--line);
+    font-weight: 500;
+    font-size: 12px;
+    padding: 8px;
+    width: auto;
+    padding-left: 12px; padding-right: 12px;
+  }
+
+  #log {
+    height: 220px;
+    margin: 0;
+    padding: 10px 12px;
+    overflow: auto;
+    font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.65;
+    color: #9fb0c8;
+    background: #070b12;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  #log .ok { color: var(--accent-2); }
+  #log .err { color: var(--danger); }
+  #log .step { color: var(--warn); }
+
+  .log-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 8px;
+  }
+
+  .metrics {
+    display: none;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .metrics.show { display: grid; }
+  .preview-box { display: none; margin-top: 12px; }
+  .preview-box.show { display: block; }
+  .preview-box img { width: 100%; border-radius: 10px; display: block;
+    border: 1px solid rgba(255,255,255,.12); image-rendering: pixelated; }
+  .preview-box a { margin-top: 8px; }
+
+  .metric {
+    background: #0c111b;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 9px 10px;
+  }
+
+  .metric span {
+    display: block;
+    font-size: 10.5px;
+    letter-spacing: .6px;
+    text-transform: uppercase;
+    color: #6d798d;
+    margin-bottom: 3px;
+  }
+
+  .metric b { font-size: 15px; font-weight: 600; color: var(--text); }
+
+  .metric.good b { color: var(--accent-2); }
+  .metric.bad b { color: var(--danger); }
+
+  a.download {
+    display: none;
+    margin-top: 10px;
+    padding: 11px;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent-2);
+    text-decoration: none;
+    background: rgba(53,211,154,.08);
+    border: 1px solid rgba(53,211,154,.35);
+    border-radius: 11px;
+  }
+
+  a.download.show { display: block; }
+
+  #toast {
+    position: fixed;
+    left: 50%;
+    bottom: 28px;
+    transform: translate(-50%, 20px);
+    padding: 12px 18px;
+    border-radius: 12px;
+    font-size: 13.5px;
+    background: #10261f;
+    color: #b7f5da;
+    border: 1px solid rgba(53,211,154,.45);
+    box-shadow: 0 14px 40px rgba(0,0,0,.55);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .22s, transform .22s;
+    max-width: 70vw;
+  }
+
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+  #toast.bad { background: #2a1416; color: #ffc4c4; border-color: rgba(255,107,107,.5); }
+
+  #cdnwarn {
+    display: none;
+    margin: 16px;
+    padding: 14px;
+    border-radius: 12px;
+    background: #2a1416;
+    color: #ffc4c4;
+    border: 1px solid rgba(255,107,107,.45);
+    font-size: 13px;
+    line-height: 1.7;
+  }
+</style>
+</head>
+
+<body>
+<header>
+  <div class="brand">
+    <span class="dot"></span>
+    Minecraft 地图生成器
+    <small>OSM → 1.20.4 存档</small>
+  </div>
+  <div class="status" id="status"><i></i><span id="statusText">未连接</span></div>
+</header>
+
+<div id="cdnwarn">
+  Leaflet 或 Leaflet-Geoman 加载失败（CDN 被墙 / 断网）。地图会白屏，请换网络或把这两个库下到本地再引用。
+</div>
+
+<main>
+  <div id="map"></div>
+
+  <aside>
+    <div class="card" style="padding:12px 14px">
+      <label class="field" style="margin:0">
+        <span>底图（都是 WGS84，不会和 OSM 数据错位）</span>
+        <select id="tileSel">
+          <option value="osm">OpenStreetMap · 暗色反相</option>
+          <option value="fr">OSM France · 暗色反相</option>
+          <option value="esri">Esri 卫星影像</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="card">
+      <h2><span class="n">1</span> 选区</h2>
+      <div class="bbox-box" id="bboxBox">还没有选区：点左上角的 ▭ 矩形工具，点一下定第一个角，移动鼠标再点一下定对角。</div>
+      <div class="hint" id="sizeHint"></div>
+    </div>
+
+    <div class="card">
+      <h2><span class="n">2</span> 参数</h2>
+
+      <label class="field">
+        <span>存档路径（saves 目录）</span>
+        <input type="text" id="savesDir" placeholder="留空则用 ~/.minecraft/saves" />
+      </label>
+
+      <label class="field">
+        <span>世界名称</span>
+        <input type="text" id="worldName" value="OSMWorld" />
+      </label>
+
+      <div class="row">
+        <label class="field">
+          <span>地图尺寸 map_size</span>
+          <input type="number" id="mapSize" value="100" min="64" max="256" step="16" />
+        </label>
+        <label class="field">
+          <span>屋顶风格</span>
+          <select id="roofStyle">
+            <option value="gable">人字坡屋顶</option>
+            <option value="flat">全部平顶</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="useOsm" checked /> OSM 建筑</label>
+        <label class="check"><input type="checkbox" id="roadOn" checked /> 道路</label>
+        <label class="check"><input type="checkbox" id="waterOn" checked /> 水系</label>
+        <label class="check"><input type="checkbox" id="treeOn" checked /> 公园树木</label>
+        <label class="check"><input type="checkbox" id="fitExisting" /> 融合已有地形</label>
+        <label class="check"><input type="checkbox" id="schemOn" checked /> 导出投影文件 (.schem)</label>
+      </div>
+
+      <div class="hint">首次拉 OSM 数据要 30 秒以上（Overpass 官方端点），同一框重复生成会命中本地缓存，1~2 秒完成。</div>
+    </div>
+
+    <button id="go">开始生成</button>
+
+    <div class="metrics" id="metrics">
+      <div class="metric good"><span>耗时</span><b id="mElapsed">-</b></div>
+      <div class="metric"><span>区块</span><b id="mChunks">-</b></div>
+      <div class="metric"><span>建筑</span><b id="mBuildings">-</b></div>
+      <div class="metric"><span>楼梯</span><b id="mStairs">-</b></div>
+      <div class="metric"><span>路面格</span><b id="mRoads">-</b></div>
+      <div class="metric"><span>水面格</span><b id="mWater">-</b></div>
+      <div class="metric"><span>树</span><b id="mTrees">-</b></div>
+      <div class="metric"><span>建筑面积</span><b id="mArea">-</b></div>
+      <div class="metric"><span>道路面积</span><b id="mRoadArea">-</b></div>
+      <div class="metric"><span>宝箱</span><b id="mChests">-</b></div>
+      <div class="metric good"><span>自检问题</span><b id="mProblems">-</b></div>
+    </div>
+
+    <div class="preview-box" id="previewBox">
+      <img id="previewImg" alt="地表俯视图" />
+      <a class="download" id="schemDownload" href="#">⬇️ 下载投影 .schem</a>
+    </div>
+
+    <a class="download" id="download" href="#">⬇️ 下载存档 .zip</a>
+
+    <div class="card" style="margin-top:14px">
+      <div class="log-head">
+        <h2 style="margin:0"><span class="n">3</span> 实时日志</h2>
+        <button class="ghost" id="clearLog">清空</button>
+      </div>
+      <pre id="log">等待连接</pre>
+    </div>
+  </aside>
+</main>
+
+<div id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  if (typeof L === "undefined" || !L.PM) {
+    document.getElementById("cdnwarn").style.display = "block";
+    return;
+  }
+
+  var statusEl = document.getElementById("status");
+  var statusText = document.getElementById("statusText");
+  var bboxBox = document.getElementById("bboxBox");
+  var sizeHint = document.getElementById("sizeHint");
+  var logEl = document.getElementById("log");
+  var goBtn = document.getElementById("go");
+  var metricsEl = document.getElementById("metrics");
+  var schemEl = document.getElementById("schemDownload");
+  var downloadEl = document.getElementById("download");
+  var toastEl = document.getElementById("toast");
+
+  var map = L.map("map", { zoomControl: true })
+    .setView([47.3704, 8.5410], 16);
+
+  var TILES = {
+    osm: {
+      url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      attr: "&copy; OpenStreetMap contributors",
+      dark: true
+    },
+    fr: {
+      url: "https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png",
+      attr: "&copy; OpenStreetMap France",
+      dark: true
+    },
+    esri: {
+      url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      attr: "Tiles &copy; Esri",
+      dark: false
+    }
+  };
+
+  var tileLayer = null;
+  var tileErrors = 0;
+  var tileFallbackDone = false;
+
+  function setTiles(key) {
+    var conf = TILES[key] || TILES.osm;
+    if (tileLayer) { map.removeLayer(tileLayer); }
+    tileErrors = 0;
+    tileLayer = L.tileLayer(conf.url, {
+      maxZoom: 19,
+      attribution: conf.attr,
+      crossOrigin: true
+    });
+    tileLayer.on("tileerror", function () {
+      tileErrors += 1;
+      if (tileErrors === 6 && !tileFallbackDone && key === "osm") {
+        tileFallbackDone = true;
+        log("OSM 官方瓦片加载失败，自动切到 Esri 卫星影像", "err");
+        document.getElementById("tileSel").value = "esri";
+        setTiles("esri");
+      }
+    });
+    tileLayer.addTo(map);
+    if (conf.dark) {
+      map.getContainer().classList.remove("no-filter");
+    } else {
+      map.getContainer().classList.add("no-filter");
+    }
+  }
+
+  setTiles("osm");
+  document.getElementById("tileSel").addEventListener("change", function (e) {
+    tileFallbackDone = true;
+    setTiles(e.target.value);
+    log("底图已切换：" + e.target.options[e.target.selectedIndex].text, "step");
+  });
+
+  L.control.scale({ imperial: false, position: "bottomleft" }).addTo(map);
+
+  map.pm.addControls({
+    position: "topleft",
+    drawMarker: false,
+    drawCircleMarker: false,
+    drawCircle: false,
+    drawPolyline: false,
+    drawPolygon: false,
+    drawRectangle: true,
+    drawText: false,
+    cutPolygon: false,
+    editMode: true,
+    dragMode: true,
+    removalMode: true,
+    rotateMode: false
+  });
+
+  var bbox = null;
+  var rectLayer = null;
+  var running = false;
+  var ws = null;
+  var wsReady = false;
+  var pending = null;
+
+  function setStatus(kind, text) {
+    statusEl.className = "status" + (kind ? " " + kind : "");
+    statusText.textContent = text;
+  }
+
+  function toast(text, bad) {
+    toastEl.textContent = text;
+    toastEl.className = "show" + (bad ? " bad" : "");
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(function () {
+      toastEl.className = bad ? "bad" : "";
+    }, 3200);
+  }
+
+  function log(line, cls) {
+    var t = new Date().toTimeString().slice(0, 8);
+    var span = document.createElement("span");
+    span.textContent = "[" + t + "] " + line + "\n";
+    if (cls) { span.className = cls; }
+    logEl.appendChild(span);
+    var atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
+    if (atBottom) { logEl.scrollTop = logEl.scrollHeight; }
+  }
+
+  function clearLog() {
+    logEl.textContent = "";
+  }
+
+  logEl.textContent = "";
+
+  function metersPerDeg(lat) {
+    return { x: 111320 * Math.cos(lat * Math.PI / 180), y: 110540 };
+  }
+
+  function readRect(layer) {
+    var ring = layer.getLatLngs()[0];
+    var south = 90, west = 180, north = -90, east = -180;
+    for (var i = 0; i < ring.length; i++) {
+      var p = ring[i];
+      if (p.lat < south) { south = p.lat; }
+      if (p.lat > north) { north = p.lat; }
+      if (p.lng < west) { west = p.lng; }
+      if (p.lng > east) { east = p.lng; }
+    }
+    return { south: south, west: west, north: north, east: east };
+  }
+
+  function applyRect(layer) {
+    if (rectLayer && rectLayer !== layer) {
+      map.removeLayer(rectLayer);
+    }
+    rectLayer = layer;
+    bbox = readRect(layer);
+
+    var mid = (bbox.south + bbox.north) / 2;
+    var m = metersPerDeg(mid);
+    var w = (bbox.east - bbox.west) * m.x;
+    var h = (bbox.north - bbox.south) * m.y;
+
+    bboxBox.innerHTML =
+      "<b>south</b> " + bbox.south.toFixed(6) + "<br>" +
+      "<b>west</b>  " + bbox.west.toFixed(6) + "<br>" +
+      "<b>north</b> " + bbox.north.toFixed(6) + "<br>" +
+      "<b>east</b>  " + bbox.east.toFixed(6);
+    sizeHint.textContent = "实际约 " + w.toFixed(0) + " m × " + h.toFixed(0) +
+      " m（生成时按 1 方块 ≈ 1 米铺开）";
+    log("选区已更新: [" + bbox.south.toFixed(6) + ", " + bbox.west.toFixed(6) +
+      ", " + bbox.north.toFixed(6) + ", " + bbox.east.toFixed(6) + "]", "step");
+  }
+
+  map.on("pm:create", function (e) {
+    applyRect(e.layer);
+  });
+
+  map.on("pm:update", function (e) {
+    if (e.layer === rectLayer) { applyRect(e.layer); }
+  });
+
+  map.on("pm:remove", function (e) {
+    if (e.layer === rectLayer) {
+      rectLayer = null;
+      bbox = null;
+      bboxBox.textContent = "还没有选区：点左上角的 ▭ 矩形工具，点一下定第一个角，移动鼠标再点一下定对角。";
+      sizeHint.textContent = "";
+    }
+  });
+
+  function payload() {
+    var data = {
+      bbox: [bbox.south, bbox.west, bbox.north, bbox.east],
+      world_name: document.getElementById("worldName").value.trim() || "OSMWorld",
+      save_path: "",
+      map_size: parseInt(document.getElementById("mapSize").value, 10) || 100,
+      use_osm: document.getElementById("useOsm").checked,
+      fit_existing: document.getElementById("fitExisting").checked,
+      road_on: document.getElementById("roadOn").checked,
+      water_on: document.getElementById("waterOn").checked,
+      tree_on: document.getElementById("treeOn").checked,
+      roof_style: document.getElementById("roofStyle").value,
+      schematic: document.getElementById("schemOn").checked
+    };
+    var dir = document.getElementById("savesDir").value.trim();
+    if (dir) {
+      data.saves_dir = dir;
+    } else {
+      data.saves_dir = "";
+    }
+    return data;
+  }
+
+  function setRunning(on) {
+    running = on;
+    goBtn.disabled = on;
+    goBtn.textContent = on ? "生成中，请勿关闭页面" : "开始生成";
+    if (on) { setStatus("running", "生成中"); }
+  }
+
+  function wsUrl() {
+    var proto = location.protocol === "https:" ? "wss:" : "ws:";
+    return proto + "//" + location.host + "/ws/generate";
+  }
+
+  function ensureSocket() {
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    ws = new WebSocket(wsUrl());
+    wsReady = false;
+
+    ws.onopen = function () {
+      wsReady = true;
+      setStatus("online", "已连接");
+      log("WebSocket 已连接", "ok");
+      if (pending) {
+        var msg = pending;
+        pending = null;
+        ws.send(JSON.stringify(msg));
+      }
+    };
+
+    ws.onclose = function () {
+      wsReady = false;
+      if (!running) { setStatus("", "已断开"); }
+      log("WebSocket 已断开", "err");
+    };
+
+    ws.onerror = function () {
+      setStatus("error", "连接异常");
+      log("WebSocket 出错，检查服务是否还在运行", "err");
+    };
+
+    ws.onmessage = function (ev) {
+      var data;
+      try {
+        data = JSON.parse(ev.data);
+      } catch (err) {
+        log("收到无法解析的消息: " + ev.data, "err");
+        return;
+      }
+      handle(data);
+    };
+  }
+
+  function handle(data) {
+    if (data.type === "hello") {
+      if (data.saves && !document.getElementById("savesDir").value) {
+        document.getElementById("savesDir").placeholder = data.saves;
+      }
+      log("服务端就绪" + (data.busy ? "（当前有任务在跑）" : ""), "ok");
+      return;
+    }
+
+    if (data.type === "start") {
+      log("任务已提交 → " + data.save_path, "step");
+      return;
+    }
+
+    if (data.type === "log") {
+      var msg = String(data.msg || "");
+      var cls = "";
+      if (msg.indexOf("[+]") === 0 || msg.indexOf("===") === 0) { cls = "ok"; }
+      if (msg.indexOf("[!]") === 0) { cls = "err"; }
+      log(msg, cls);
+      return;
+    }
+
+    if (data.type === "done") {
+      var r = data.result || {};
+      log("生成完成，用时 " + (r.elapsed || 0).toFixed(2) + " 秒", "ok");
+      showMetrics(r);
+      var files = data.files || {};
+      if (files.preview) {
+        document.getElementById("previewImg").src = files.preview + "&t=" + Date.now();
+        document.getElementById("previewBox").className = "preview-box show";
+      }
+      if (files.schematic) {
+        schemEl.href = files.schematic;
+        schemEl.style.display = "block";
+      } else {
+        schemEl.style.display = "none";
+      }
+      if (data.download_url) {
+        downloadEl.href = data.download_url;
+        downloadEl.style.display = "block";
+        downloadEl.className = "download show";
+      } else {
+        downloadEl.className = "download";
+      }
+      setRunning(false);
+      setStatus("online", "已完成");
+      toast("生成成功：" + (r.world_dir || ""));
+      return;
+    }
+
+    if (data.type === "error") {
+      log("错误: " + (data.msg || "未知错误"), "err");
+      if (data.traceback) { log(String(data.traceback), "err"); }
+      setRunning(false);
+      setStatus("error", "出错");
+      toast(data.msg || "生成失败", true);
+    }
+  }
+
+  function showMetrics(r) {
+    metricsEl.className = "metrics show";
+    document.getElementById("mElapsed").textContent = (r.elapsed || 0).toFixed(2) + " s";
+    document.getElementById("mChunks").textContent = r.chunks || 0;
+    document.getElementById("mBuildings").textContent = r.buildings || 0;
+    document.getElementById("mStairs").textContent = r.stairs || 0;
+    document.getElementById("mRoads").textContent = r.roads || 0;
+    document.getElementById("mWater").textContent = r.water || 0;
+    document.getElementById("mTrees").textContent = r.trees || 0;
+    document.getElementById("mArea").textContent = (r.floor_area || 0) + " m²";
+    document.getElementById("mRoadArea").textContent = (r.road_area || 0) + " m²";
+    document.getElementById("mChests").textContent = r.chests || 0;
+
+    var problems = 0;
+    if (r.verify && typeof r.verify.problems === "number") {
+      problems = r.verify.problems;
+    }
+    var cell = document.getElementById("mProblems");
+    cell.textContent = problems;
+    cell.parentElement.className = "metric " + (problems === 0 ? "good" : "bad");
+  }
+
+  goBtn.addEventListener("click", function () {
+    if (running) { return; }
+    if (!bbox) {
+      toast("先在地图上画一个矩形", true);
+      return;
+    }
+
+    var data = payload();
+    if (data.save_path === "" && data.saves_dir === "") {
+      log("未填存档路径，将使用服务端默认的 .minecraft/saves", "step");
+    }
+
+    metricsEl.className = "metrics";
+    downloadEl.className = "download";
+    setRunning(true);
+    ensureSocket();
+
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(data));
+      log("已发送参数: " + JSON.stringify(data.bbox) + " / map_size=" + data.map_size, "step");
+    } else {
+      pending = data;
+      log("正在建立 WebSocket 连接", "step");
+    }
+  });
+
+  document.getElementById("clearLog").addEventListener("click", clearLog);
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      map.pm.disableDraw();
+    }
+  });
+
+  log("页面就绪，服务端: " + wsUrl(), "step");
+  ensureSocket();
+
+  // 控制台调试入口：想用脚本直接定框，可以 mcConsole.setBBox(47.372, 8.538, 47.380, 8.548)
+  window.mcConsole = {
+    map: map,
+    getBBox: function () { return bbox; },
+    setBBox: function (south, west, north, east) {
+      if (rectLayer) { map.removeLayer(rectLayer); }
+      var layer = L.rectangle([[south, west], [north, east]], {
+        color: "#4f9cf9", weight: 2, fillColor: "#4f9cf9", fillOpacity: 0.08
+      });
+      layer.addTo(map);
+      applyRect(layer);
+      map.fitBounds(layer.getBounds(), { padding: [40, 40] });
+      return bbox;
+    }
+  };
+})();
+</script>
+</body>
+</html>
