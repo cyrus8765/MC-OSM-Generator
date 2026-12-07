@@ -20,8 +20,10 @@ MC-OSM-Generator 是一个**纯 Python、零外部依赖渲染器**的现实地�
 - **路网复刻**：OSM `highway` 按等级分层，主干道 3 格宽（gray_concrete）、人行道 1 格宽（smooth_stone），路口自动接顺。
 - **水系与桥**：`waterway` / `natural=water` 栅格化成河道与湖面；道路遇到水面不再是断口，而是生成带**石砖引桥、拱形桥面、智能桥墩、防卡点护栏**的完整桥梁。
 - **建筑生成**：按 `building` / `amenity` / `shop` / `historic` 标签分类选材，住宅坡屋顶、写字楼平顶带女儿墙与天台信标、教堂四角锥尖顶、工业厂房铁皮顶；内部有楼板、海晶灯、直跑楼梯、门、窗与窗檐、家具、以及带战利品表的箱子。
-- **生态**：按高度与海岸距离切分沙滩、草地、裸岩、雪线，按区块写 `biomes`；树木用带侧枝的分形算法，橡树、云杉、白桦三种形态。
-- **可交付**：除了写进 `saves`，还能导出 Sponge `.schem` 投影（WorldEdit / Litematica 直接吃）、512×512 俯视预览图、整包 zip。
+- **生态**：`landuse` / `natural` 栅格化成森林、农田、沙地分区，直接改写地表材质与区块 `biomes`；再按高度与海岸距离切分沙滩、草地、裸岩、雪线。树木用带侧枝的分形算法（橡树、云杉、白桦三种形态），道路两侧还列植行道树。
+- **地下与微地貌**：`railway=subway` 在 Y=-30 挖 3×3 隧道并铺铁轨，站点扩成 9×9 石英站台、挂站名告示牌；`waterway=waterfall` 不再铺平水面，而是生成垂直落下的水柱。
+- **可读的城市**：建筑 `name` 会写成门口立式木牌（"星巴克"、"苏黎世大街"），住宅里随机 1~2 个带战利品表的箱子。
+- **可交付**：除了写进 `saves`，还能导出 Sponge `.schem` 投影（WorldEdit / Litematica 直接吃）、512×512 俯视预览图（`preview.png`，Web 端首屏就能看到地形全貌）、整包 zip。
 - **自检**：生成后逐列回读 region 文件，与内存中的期望方块逐格比对，输出问题清单——这也是下面那四个 Bug 被抓住的方式。
 
 ---
@@ -37,6 +39,9 @@ MC-OSM-Generator 是一个**纯 Python、零外部依赖渲染器**的现实地�
 | 桥梁 | 引桥台阶、拱形半砖、cobblestone 桥墩（留通航孔）、石砖墙护栏 |
 | 建筑 | 坡屋顶 / 尖顶 / 平顶三种形制，楼板、楼梯、门、窗檐、家具、宝箱、告示牌 |
 | POI | 公交站、ATM、厕所、长椅、便利店（无轮廓时强行生成 5×5 小卖部） |
+| 地铁 | `railway=subway` 隧道 + 铁轨 + 站台，Y=-30 深层，站名入告示牌 |
+| 群系 | `landuse=forest/farmland`、`natural=sand` 改写地表与 `biomes`，按区块占比判定 |
+| 微地貌 | 瀑布垂直水流、河道水位、湖泊灌水 |
 | 性能 | 多进程区块编码（fork 继承全局，无数据串味）、并行失败自动回退串行 |
 | 导出 | `.mca` 存档、`.zip` 整包、`.schem` 投影、`preview.png` 俯视图 |
 
@@ -66,7 +71,7 @@ Streamlit 版本（默认入口，带地图框选）：
 streamlit run app.py
 ```
 
-浏览器会打开 `http://localhost:8501`，在左侧地图上用矩形工具框住目标区域，填好存档名，点生成即可。日志会实时滚动，结束后可直接下载 zip。
+浏览器会打开 `http://localhost:8501`，在左侧地图上用矩形工具框住目标区域，填好存档名，点生成即可。日志会实时滚动，结束后可直接下载 zip、`.schem` 投影，并看到建筑面积 / 道路面积 / 宝箱数量和俯视预览图。
 
 FastAPI 版本（前后端分离，WebSocket 实时日志）：
 
@@ -135,7 +140,8 @@ core.generate_world(
 ## 架构
 
 ```text
-core.py       纯标准库的 NBT / MCA / 地图编译内核（无第三方渲染依赖）
+core.py       内核装配入口（把 core_parts/ 各段编译进同一命名空间）
+core_parts/   内核源码分段：基础 / NBT / 地形 / 水系桥梁 / 城区 / 生态POI / 导出
 server.py     FastAPI 后端，WebSocket 实时推进度
 index.html    深色地图前端（Leaflet + Geoman 框选）
 app.py        Streamlit 前端（一体化，含地图框选与参数面板）
@@ -150,7 +156,6 @@ app.py        Streamlit 前端（一体化，含地图框选与参数面板）
 - [ ] 微软 Building Footprints 作为 OSM 缺失区域的备用建筑源
 - [ ] USGS 3DEP / Mapbox Terrain-RGB / SRTM 离线包多源高程
 - [ ] 存档修复模式：按区块重生成并覆盖，救回被 TNT 炸坏的地图
-- [ ] 地铁与地下管网（`railway=subway` 在 Y=-30 生成隧道与站台）
 - [ ] 材质包感知的建筑配色方案
 
 ---
