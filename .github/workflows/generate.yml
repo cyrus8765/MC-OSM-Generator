@@ -1,0 +1,59 @@
+name: generate-world
+
+# 在手机上也能用：GitHub App / Safari 打开 Actions → generate-world → Run workflow
+# 产物在本次运行的 Artifacts 里（world 目录 + zip + .schem + preview.png）
+on:
+  workflow_dispatch:
+    inputs:
+      bbox:
+        description: "south,west,north,east"
+        required: true
+        default: "47.3720,8.5380,47.3800,8.5480"
+      size:
+        description: "地图边长（方块，建议 64~128）"
+        required: true
+        default: "96"
+      name:
+        description: "世界名"
+        required: true
+        default: "OSMWorld"
+      schematic:
+        description: "同时导出 .schem 投影"
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests pillow numpy
+
+      - name: 生成世界
+        env:
+          BBOX: ${{ inputs.bbox }}
+          SIZE: ${{ inputs.size }}
+          NAME: ${{ inputs.name }}
+          SCHEM: ${{ inputs.schematic }}
+        run: |
+          ARGS="--bbox $BBOX --size $SIZE --name $NAME --out out/$NAME --zip"
+          if [ "$SCHEM" = "true" ]; then ARGS="$ARGS --schem"; fi
+          python3 cli.py $ARGS | tee run.log
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ inputs.name }}
+          path: |
+            out/**
+            run.log
+          if-no-files-found: error
