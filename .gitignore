@@ -1,0 +1,53 @@
+# ---- Python 运行时产物 ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# ---- 虚拟环境 ----
+venv/
+.venv/
+env/
+ENV/
+.python-version
+
+# ---- 测试与类型检查缓存 ----
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---- 本项目的数据垃圾（务必别传）----
+# OSM 缓存、测试用建筑数据、导出配置
+*.json
+!package.json
+!tsconfig.json
+# 高程图 / 预览图 / 截图
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.gtiff
+# 导出物：存档包、投影、存档目录
+*.zip
+*.schem
+*.litematic
+*.mca
+world/
+saves/
+*.log
+
+# ---- 编辑器 / 系统 ----
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
