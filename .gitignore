@@ -51,3 +51,7 @@ saves/
 *.swo
 .DS_Store
 Thumbs.db
+
+# ---- 文档配图（README 截图，需提交）----
+!docs/
+!docs/*.png
