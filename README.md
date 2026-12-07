@@ -10,6 +10,20 @@
 
 ---
 
+## 界面预览
+
+Streamlit 网页版（赛博朋克深色主题：渐变横幅、发光指标卡、带流动动画的百分比进度条）：
+
+![Streamlit 界面](docs/ui-streamlit.png)
+
+桌面版（CustomTkinter 原生窗口，左参数 / 右日志 / 底部进度条）：
+
+![桌面客户端](docs/ui-desktop.png)
+
+> 两张图都放在 `docs/` 下。若图梨，说明 fork 里还没提交对应文件：把本地的 `docs/ui-streamlit.png`、`docs/ui-desktop.png` 丢进仓库根目录的 `docs/` 再 commit 即可；临时在线预览见 <https://litter.catbox.moe/ozs8lz.png>。
+
+---
+
 ## 这是什么
 
 MC-OSM-Generator 是一个**纯 Python、零外部依赖渲染器**的现实地理转 Minecraft 管线。它不依赖 WorldEdit、不依赖服务端插件，直接手写 NBT 与 `.mca` 区域文件，把 OpenStreetMap 的矢量数据和真实高程，编译成一个原版 Java 版能直接打开的世界。
@@ -59,28 +73,33 @@ source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-`rasterio` 只在读取 GeoTIFF 高程时才需要。装不上也不影响主流程：程序会捕获导入异常并自动回退到灰度图或程序生成地形。
+`rasterio` 只在读取 GeoTIFF 高程时才需要，`customtkinter` 只在跑桌面版时用到。装不上也不影响主流程：程序会捕获导入异常并自动回退到灰度图或程序生成地形。
 
 ---
 
 ## 运行
 
-Streamlit 版本（默认入口，带地图框选）：
+三种入口，按需选一个：
 
-```bash
-streamlit run app.py
-```
+| 入口 | 启动方式 | 界面 | 特点 | 适合 |
+| --- | --- | --- | --- | --- |
+| **桌面版**（原生窗口） | 双击 `启动桌面版.bat`（Windows）/ `bash 启动桌面版.sh`（Mac、Linux），或 `python gui.py` | CustomTkinter 深色窗体 | 生成跑在后台线程、日志走 `queue.Queue`，UI 不卡；不依赖浏览器 | 日常生成、给不熟命令行的人 |
+| **网页版**（Streamlit） | `streamlit run app.py` | 赛博朋克深色网页 | 地图上直接矩框选 bbox，可视化最强；发光进度条 + 实时日志 | 挑地块、演示、局域网访问 |
+| **前后端分离**（FastAPI） | `uvicorn server:app --host 0.0.0.0 --port 8000` | 深色静态页 + WebSocket | 不依赖 Streamlit 运行时，可直接部署到服务器 | 自定义前端、多人共用 |
+
+> 三个入口共用同一个内核 `core.py`，参数与产物完全一致（存档 / zip / `.schem` / `preview.png`）。
+
+### 桌面版（gui.py）
+
+CustomTkinter 写的原生窗口：左侧 bbox 经纬度 + 存档目录 + 开关项，右侧实时日志，底部进度条与百分比。生成跑在 `threading.Thread` 里，日志经 `queue.Queue` 回到 UI，主线程每 120ms 轮询一次，所以日志再密也不会卡窗口。
+
+### 网页版（app.py）
+
+界面走赛博朋克深色主题：一次性注入 CSS（渐变横幅、发光指标卡、带流动渐变和 0.45s 缓动的进度条），不改任何业务逻辑。
 
 浏览器会打开 `http://localhost:8501`，在左侧地图上用矩形工具框住目标区域，填好存档名，点生成即可。日志会实时滚动，结束后可直接下载 zip、`.schem` 投影，并看到建筑面积 / 道路面积 / 宝箱数量和俯视预览图。
 
-FastAPI 版本（前后端分离，WebSocket 实时日志）：
-
-```bash
-uvicorn server:app --host 0.0.0.0 --port 8000
-# 打开 http://localhost:8000
-```
-
-命令行 / 二次开发：
+### 命令行 / 二次开发
 
 ```python
 import core
@@ -142,9 +161,11 @@ core.generate_world(
 ```text
 core.py       内核装配入口（把 core_parts/ 各段编译进同一命名空间）
 core_parts/   内核源码分段：基础 / NBT / 地形 / 水系桥梁 / 城区 / 生态POI / 导出
+gui.py        CustomTkinter 原生桌面客户端（线程 + 队列，不卡 UI）
 server.py     FastAPI 后端，WebSocket 实时推进度
 index.html    深色地图前端（Leaflet + Geoman 框选）
-app.py        Streamlit 前端（一体化，含地图框选与参数面板）
+app.py        Streamlit 前端（赛博朋克深色主题，含地图框选与参数面板）
+启动桌面版.bat / 启动桌面版.sh   双击即跑的桌面版启动器（自动装依赖）
 ```
 
 数据流：`bbox → Overpass/本地 JSON → Web Mercator 投影 → 栅格化（建筑/道路/水系）→ 地形高程合成 → 分层写入 → region 编码 → 自检`。
@@ -157,6 +178,7 @@ app.py        Streamlit 前端（一体化，含地图框选与参数面板）
 - [ ] USGS 3DEP / Mapbox Terrain-RGB / SRTM 离线包多源高程
 - [ ] 存档修复模式：按区块重生成并覆盖，救回被 TNT 炸坏的地图
 - [ ] 材质包感知的建筑配色方案
+- [ ] PyInstaller 打包脚本（`--add-data` 带上静态页与 icon，产出免安装 exe）
 
 ---
 
