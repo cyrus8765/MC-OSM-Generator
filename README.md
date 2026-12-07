@@ -45,7 +45,7 @@ MC-OSM-Generator 是一个**纯 Python、零外部依赖渲染器**的现实地�
 ## 安装
 
 ```bash
-git clone https://github.com/<your-name>/MC-OSM-Generator.git
+git clone https://github.com/cyrus8765/MC-OSM-Generator.git
 cd MC-OSM-Generator
 
 python -m venv venv
