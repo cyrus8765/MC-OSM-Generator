@@ -82,9 +82,9 @@ PLUGIN = MyPlugin()
 | `after_terrain` | 高度图完成、建筑之前 | 否，还没有 `api.extras` | 分析地形、预计算路线 |
 | `after_buildings` | 建筑与道路完成 | 是，最常用 | 装饰、跑酷、箱子、信标 |
 | `before_write` | 全部地形/装饰完成、写 `.mca` 之前 | 是 | 最后修补、批量替换 |
-| `after_write` | 区域文件写完之后 | 否 | 读档分析、生成报告 |
+| `after_write` | 区域文件写完之后 | 不建议；区域已落盘，写方块不会进入存档 | 读档分析、生成报告 |
 
-> 在 `before_terrain` / `after_terrain` / `after_write` 调用 `api.add_block()` 会抛 `RuntimeError`；这不是插件崩溃，而是阶段不允许写方块。
+> 在 `before_terrain` / `after_terrain` 调用 `api.add_block()` 会抛 `RuntimeError`，因为此时还没有 `api.extras`。`after_write` 可以调用，但 `.mca` 已经写完，新方块不会进入存档；需要写方块请在 `after_buildings` 或 `before_write` 完成。
 
 ---
 
