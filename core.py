@@ -3896,6 +3896,709 @@ def _read_world_blocks(world_dir):
     return H, extras
 
 
+
+# ============================================================================
+# 全格式导出：结构方块 .nbt / 通用 .obj + .mtl / Sponge Schematic v2
+# ============================================================================
+_EXPORT_AIR = frozenset(("minecraft:air", "minecraft:cave_air", "minecraft:void_air",
+                         "air", "cave_air", "void_air"))
+_EXPORT_ENTITY_BLOCKS = frozenset((
+    "minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel",
+    "minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker",
+    "minecraft:hopper", "minecraft:dispenser", "minecraft:dropper",
+    "minecraft:brewing_stand", "minecraft:enchanting_table",
+    "minecraft:sign", "minecraft:hanging_sign",
+    "minecraft:oak_sign", "minecraft:spruce_sign", "minecraft:birch_sign",
+    "minecraft:jungle_sign", "minecraft:acacia_sign", "minecraft:dark_oak_sign",
+    "minecraft:crimson_sign", "minecraft:warped_sign",
+    "minecraft:oak_hanging_sign", "minecraft:spruce_hanging_sign",
+    "minecraft:birch_hanging_sign", "minecraft:jungle_hanging_sign",
+    "minecraft:acacia_hanging_sign", "minecraft:dark_oak_hanging_sign",
+    "minecraft:crimson_hanging_sign", "minecraft:warped_hanging_sign",
+    "minecraft:lectern", "minecraft:jukebox", "minecraft:note_block",
+    "minecraft:beacon", "minecraft:conduit", "minecraft:bell",
+    "minecraft:campfire", "minecraft:soul_campfire",
+    "minecraft:shulker_box", "minecraft:white_shulker_box",
+    "minecraft:orange_shulker_box", "minecraft:magenta_shulker_box",
+    "minecraft:light_blue_shulker_box", "minecraft:yellow_shulker_box",
+    "minecraft:lime_shulker_box", "minecraft:pink_shulker_box",
+    "minecraft:gray_shulker_box", "minecraft:light_gray_shulker_box",
+    "minecraft:cyan_shulker_box", "minecraft:purple_shulker_box",
+    "minecraft:blue_shulker_box", "minecraft:brown_shulker_box",
+    "minecraft:green_shulker_box", "minecraft:red_shulker_box",
+    "minecraft:black_shulker_box", "minecraft:bed",
+))
+_EXPORT_ENTITY_ID = {
+    "minecraft:oak_sign": "minecraft:sign",
+    "minecraft:spruce_sign": "minecraft:sign",
+    "minecraft:birch_sign": "minecraft:sign",
+    "minecraft:jungle_sign": "minecraft:sign",
+    "minecraft:acacia_sign": "minecraft:sign",
+    "minecraft:dark_oak_sign": "minecraft:sign",
+    "minecraft:crimson_sign": "minecraft:sign",
+    "minecraft:warped_sign": "minecraft:sign",
+    "minecraft:oak_hanging_sign": "minecraft:hanging_sign",
+    "minecraft:spruce_hanging_sign": "minecraft:hanging_sign",
+    "minecraft:birch_hanging_sign": "minecraft:hanging_sign",
+    "minecraft:jungle_hanging_sign": "minecraft:hanging_sign",
+    "minecraft:acacia_hanging_sign": "minecraft:hanging_sign",
+    "minecraft:dark_oak_hanging_sign": "minecraft:hanging_sign",
+    "minecraft:crimson_hanging_sign": "minecraft:hanging_sign",
+    "minecraft:warped_hanging_sign": "minecraft:hanging_sign",
+    "minecraft:white_shulker_box": "minecraft:shulker_box",
+    "minecraft:orange_shulker_box": "minecraft:shulker_box",
+    "minecraft:magenta_shulker_box": "minecraft:shulker_box",
+    "minecraft:light_blue_shulker_box": "minecraft:shulker_box",
+    "minecraft:yellow_shulker_box": "minecraft:shulker_box",
+    "minecraft:lime_shulker_box": "minecraft:shulker_box",
+    "minecraft:pink_shulker_box": "minecraft:shulker_box",
+    "minecraft:gray_shulker_box": "minecraft:shulker_box",
+    "minecraft:light_gray_shulker_box": "minecraft:shulker_box",
+    "minecraft:cyan_shulker_box": "minecraft:shulker_box",
+    "minecraft:purple_shulker_box": "minecraft:shulker_box",
+    "minecraft:blue_shulker_box": "minecraft:shulker_box",
+    "minecraft:brown_shulker_box": "minecraft:shulker_box",
+    "minecraft:green_shulker_box": "minecraft:shulker_box",
+    "minecraft:red_shulker_box": "minecraft:shulker_box",
+    "minecraft:black_shulker_box": "minecraft:shulker_box",
+}
+
+
+def _export_mapping(value):
+    """把 NBT compound / 普通 dict 统一成 dict。"""
+    if isinstance(value, tuple) and len(value) == 2 and value[0] == T_CMP:
+        return dict(value[1])
+    if isinstance(value, dict):
+        return value
+    return None
+
+
+def _export_seq(value):
+    """把 NBT list / tuple / list 统一成普通序列。"""
+    if isinstance(value, tuple) and len(value) == 2 and value[0] == T_LIST:
+        return list(value[1][1])
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return []
+
+
+def _export_text(value):
+    if isinstance(value, tuple) and len(value) == 2 and value[0] == T_STR:
+        return str(value[1])
+    return str(value)
+
+
+def _export_int(value):
+    if isinstance(value, tuple) and len(value) == 2 and value[0] in (T_BYTE, T_SHORT, T_INT, T_LONG):
+        return int(value[1])
+    return int(value)
+
+
+def _export_state_parts(value):
+    """接受 bid / 方块名 / blockstate 字符串 / palette 条目，返回 (name, props)。"""
+    if value is None:
+        return "minecraft:air", {}
+    if isinstance(value, tuple) and len(value) == 2 and value[0] == T_CMP:
+        return _export_state_parts(value[1])
+    if isinstance(value, dict):
+        raw = value.get("Name", value.get("name", value.get("block", value.get("state"))))
+        if raw is None:
+            return "minecraft:air", {}
+        if isinstance(raw, int):
+            return _export_state_parts(raw)
+        props = value.get("Properties", value.get("properties", value.get("props", {})))
+        props = _export_mapping(props) or {}
+        name = _export_text(raw).strip()
+        if not name:
+            return "minecraft:air", {}
+        if ":" not in name and not name.startswith("minecraft:"):
+            name = "minecraft:" + name
+        return name, {str(k): _export_text(v) for k, v in props.items()}
+    if isinstance(value, bool):
+        raise ValueError("方块值不能是布尔值")
+    if isinstance(value, int):
+        if 0 <= value < len(BLOCKS):
+            return BLOCKS[value], dict(PALETTE_PROPS.get(value) or {})
+        raise ValueError("方块 id 越界：%d" % value)
+    if isinstance(value, (list, tuple)):
+        if len(value) == 2:
+            return _export_state_parts(value[1])
+        if len(value) >= 1:
+            return _export_state_parts(value[0])
+        return "minecraft:air", {}
+    text = str(value).strip()
+    if not text:
+        return "minecraft:air", {}
+    if text.isdigit():
+        return _export_state_parts(int(text))
+    if "[" in text and text.endswith("]"):
+        base, body = text.split("[", 1)
+        body = body[:-1]
+        props = {}
+        for pair in body.split(","):
+            if "=" in pair:
+                key, val = pair.split("=", 1)
+                props[key.strip()] = val.strip()
+        name = base.strip()
+    else:
+        name = text
+        props = {}
+    if ":" not in name:
+        name = "minecraft:" + name
+    return name, props
+
+
+def _export_state_key(name, props):
+    if not props:
+        return name
+    return "%s[%s]" % (name, ",".join("%s=%s" % (k, props[k]) for k in sorted(props)))
+
+
+def _export_palette_entry(name, props):
+    entry = Cmp(Name=Str(name))
+    if props:
+        entry[1]["Properties"] = (T_CMP, {k: Str(props[k]) for k in sorted(props)})
+    return entry
+
+
+def _export_nbt_from(value):
+    """把任意 Python/NBT 值转换成可被 enc_root 编码的标签。"""
+    if value is None:
+        return None
+    if isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], int) and 0 <= value[0] <= T_LARR:
+        tag, body = value
+        if tag == T_CMP:
+            data = _export_mapping(body) or {}
+            return Cmp(**{str(k): _export_nbt_from(v) for k, v in data.items()})
+        if tag == T_LIST:
+            item_type, items = body
+            return Lst([_export_nbt_from(v) for v in items], item_type)
+        return value
+    if isinstance(value, dict):
+        return Cmp(**{str(k): _export_nbt_from(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        values = [_export_nbt_from(v) for v in value]
+        if not values:
+            return Lst([], T_CMP)
+        raw_values = []
+        for v in values:
+            if isinstance(v, tuple) and len(v) == 2:
+                raw_values.append(v[1])
+            else:
+                raw_values.append(v)
+        if any(isinstance(v, dict) for v in raw_values):
+            item_type = T_CMP
+        elif all(isinstance(v, bool) for v in raw_values):
+            item_type = T_BYTE
+        elif all(isinstance(v, int) and not isinstance(v, bool) for v in raw_values):
+            item_type = T_INT
+        elif all(isinstance(v, float) for v in raw_values):
+            item_type = T_DOUBLE
+        else:
+            item_type = T_STR
+        return Lst(values, item_type)
+    if isinstance(value, bool):
+        return B(1 if value else 0)
+    if isinstance(value, int):
+        return I(value)
+    if isinstance(value, float):
+        return D(value)
+    return Str(str(value))
+
+
+def _export_nbt_payload(value):
+    if value is None:
+        return None
+    tag = _export_nbt_from(value)
+    if isinstance(tag, tuple) and len(tag) == 2 and tag[0] == T_CMP:
+        return tag
+    if isinstance(tag, dict):
+        return Cmp(**tag)
+    raise ValueError("方块 NBT 必须是 compound 结构")
+
+
+def _export_block_entity_id(name):
+    return _EXPORT_ENTITY_ID.get(name, name)
+
+
+def _export_block_entity_tag(rec):
+    """把记录上的 NBT 合并成结构方块 / Sponge 可用的 block entity compound。"""
+    tag = _export_nbt_payload(rec.get("nbt"))
+    if tag is None:
+        return None
+    payload = dict(tag[1])
+    for key in ("x", "y", "z", "Pos", "pos"):
+        payload.pop(key, None)
+    if "id" not in payload and "Id" not in payload:
+        if rec["name"] in _EXPORT_ENTITY_BLOCKS or rec["name"].endswith("_sign"):
+            payload["id"] = Str(_export_block_entity_id(rec["name"]))
+    return Cmp(**payload)
+
+
+def _export_attach_block_entities(by_pos, entities):
+    if not entities:
+        return
+    def attach(entry):
+        data = _export_mapping(entry)
+        if not data:
+            return
+        pos = data.get("Pos", data.get("pos"))
+        if pos is not None:
+            seq = _export_seq(pos)
+            if len(seq) >= 3:
+                x, y, z = _export_int(seq[0]), _export_int(seq[1]), _export_int(seq[2])
+            else:
+                return
+        else:
+            if not all(k in data for k in ("x", "y", "z")):
+                return
+            x, y, z = _export_int(data["x"]), _export_int(data["y"]), _export_int(data["z"])
+        target = by_pos.get((x, y, z))
+        if target is None:
+            return
+        tag = data.get("nbt")
+        if tag is None:
+            tag = data
+        if target.get("nbt") is None:
+            target["nbt"] = tag
+        else:
+            old = _export_mapping(target["nbt"])
+            new = _export_mapping(tag)
+            if old is not None and new is not None:
+                merged = dict(old)
+                for key, val in new.items():
+                    if key not in ("x", "y", "z", "Pos", "pos"):
+                        merged[key] = val
+                target["nbt"] = Cmp(**merged)
+            else:
+                target["nbt"] = tag
+    if isinstance(entities, dict):
+        for key, value in entities.items():
+            if isinstance(key, (list, tuple)) and len(key) == 3:
+                attach({"Pos": list(key), "nbt": value})
+            else:
+                attach(value)
+    else:
+        for entry in entities:
+            attach(entry)
+
+
+def _export_normalize_blocks(blocks_data):
+    """把多种 blocks_data 形态统一成 {position: record}，保留可选 NBT。"""
+    by_pos = {}
+    top_entities = None
+
+    def add_block(x, y, z, value, nbt=None):
+        if value is None:
+            return
+        name, props = _export_state_parts(value)
+        key = (_export_int(x), _export_int(y), _export_int(z))
+        if name.lower() in _EXPORT_AIR:
+            by_pos.pop(key, None)
+            return
+        old = by_pos.get(key)
+        rec = {
+            "x": key[0], "y": key[1], "z": key[2],
+            "name": name, "state": _export_state_key(name, props),
+            "nbt": nbt,
+        }
+        if old is not None and rec["nbt"] is None:
+            rec["nbt"] = old.get("nbt")
+        by_pos[key] = rec
+
+    def add_extras(extras):
+        if not isinstance(extras, dict):
+            return
+        for key, segs in extras.items():
+            if not isinstance(key, (list, tuple)) or len(key) != 2:
+                continue
+            x, z = _export_int(key[0]), _export_int(key[1])
+            if isinstance(segs, dict):
+                segs = [segs]
+            for seg in segs or []:
+                if isinstance(seg, dict):
+                    sy = seg.get("y", seg.get("Y"))
+                    if sy is None or "block" not in seg:
+                        continue
+                    add_block(x, sy, z, seg["block"], seg.get("nbt"))
+                    continue
+                if not isinstance(seg, (list, tuple)) or len(seg) < 3:
+                    continue
+                y0, y1, value = seg[0], seg[1], seg[2]
+                for yy in range(_export_int(y0), _export_int(y1) + 1):
+                    add_block(x, yy, z, value)
+
+    if isinstance(blocks_data, str):
+        if os.path.isdir(blocks_data):
+            _h, extras = _read_world_blocks(blocks_data)
+            blocks_data = {"extras": extras}
+        elif os.path.isfile(blocks_data):
+            lower = blocks_data.lower()
+            if lower.endswith((".json", ".geojson")):
+                with open(blocks_data, "r", encoding="utf-8") as fp:
+                    blocks_data = json.load(fp)
+            else:
+                with open(blocks_data, "rb") as fp:
+                    raw = fp.read()
+                try:
+                    blocks_data = dec_root(raw, gunzip=True)
+                except Exception:
+                    try:
+                        blocks_data = json.loads(raw.decode("utf-8"))
+                    except Exception as exc:
+                        raise ValueError("无法读取 blocks_data 文件：%s" % exc)
+        else:
+            raise ValueError("blocks_data 既不是数据，也不是存在的路径：%s" % blocks_data)
+
+    if isinstance(blocks_data, dict):
+        raw_blocks = _export_seq(blocks_data.get("blocks")) if "blocks" in blocks_data else []
+        if raw_blocks:
+            palette = _export_seq(blocks_data.get("palette"))
+            for item in raw_blocks:
+                data = _export_mapping(item)
+                if not data:
+                    continue
+                pos = data.get("pos", data.get("position"))
+                if pos is None:
+                    pos = [data.get("x"), data.get("y"), data.get("z")]
+                seq = _export_seq(pos)
+                if len(seq) < 3:
+                    continue
+                value = data.get("block", data.get("state", data.get("Name")))
+                if (isinstance(value, tuple) and len(value) == 2
+                        and value[0] == T_INT):
+                    state_index = _export_int(value)
+                    value = palette[state_index] if 0 <= state_index < len(palette) else None
+                elif isinstance(value, int) and 0 <= value < len(palette):
+                    value = palette[value]
+                if value is None:
+                    continue
+                add_block(seq[0], seq[1], seq[2], value,
+                          data.get("nbt", data.get("block_entity")))
+            top_entities = _export_seq(blocks_data.get("block_entities")) or _export_seq(
+                blocks_data.get("BlockEntities")) or _export_seq(blocks_data.get("entities"))
+        elif "extras" in blocks_data:
+            add_extras(blocks_data.get("extras"))
+            top_entities = _export_seq(blocks_data.get("block_entities")) or _export_seq(
+                blocks_data.get("BlockEntities")) or _export_seq(blocks_data.get("entities"))
+        elif all(isinstance(k, (list, tuple)) and len(k) == 3 for k in blocks_data.keys()):
+            for key, value in blocks_data.items():
+                add_block(key[0], key[1], key[2], value)
+        elif all(isinstance(k, (list, tuple)) and len(k) == 2 for k in blocks_data.keys()):
+            add_extras(blocks_data)
+        elif "x" in blocks_data and "y" in blocks_data and "z" in blocks_data:
+            add_block(blocks_data["x"], blocks_data["y"], blocks_data["z"],
+                      blocks_data.get("block", blocks_data.get("state")))
+        else:
+            raise ValueError("无法识别 blocks_data 字典格式")
+    elif isinstance(blocks_data, (list, tuple)):
+        if (len(blocks_data) == 2 and isinstance(blocks_data[1], dict)
+                and isinstance(blocks_data[0], (list, tuple))):
+            add_extras(blocks_data[1])
+        else:
+            for item in blocks_data:
+                data = _export_mapping(item)
+                if data:
+                    pos = data.get("pos", data.get("position"))
+                    if pos is None:
+                        pos = [data.get("x"), data.get("y"), data.get("z")]
+                    seq = _export_seq(pos)
+                    if len(seq) < 3:
+                        continue
+                    value = data.get("block", data.get("state", data.get("Name")))
+                    if value is None:
+                        continue
+                    add_block(seq[0], seq[1], seq[2], value,
+                              data.get("nbt", data.get("block_entity")))
+                elif isinstance(item, (list, tuple)):
+                    if len(item) >= 4:
+                        add_block(item[0], item[1], item[2], item[3],
+                                  item[4] if len(item) > 4 else None)
+                    elif len(item) == 2 and isinstance(item[0], (list, tuple)) and len(item[0]) == 3:
+                        add_block(item[0][0], item[0][1], item[0][2], item[1])
+                else:
+                    raise ValueError("无法识别的方块条目：%r" % (item,))
+    else:
+        raise ValueError("blocks_data 必须是字典、列表或路径")
+
+    _export_attach_block_entities(by_pos, top_entities)
+    if not by_pos:
+        raise ValueError("blocks_data 中没有非空气方块")
+    return list(by_pos.values())
+
+
+def _export_prepare(blocks_data):
+    records = _export_normalize_blocks(blocks_data)
+    records.sort(key=lambda r: (r["y"], r["z"], r["x"]))
+    xs = [r["x"] for r in records]
+    ys = [r["y"] for r in records]
+    zs = [r["z"] for r in records]
+    lo = (min(xs), min(ys), min(zs))
+    hi = (max(xs), max(ys), max(zs))
+    size = (hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1)
+    return records, lo, hi, size
+
+
+def _export_write_bytes(output_path, raw):
+    path = os.path.abspath(os.path.expanduser(str(output_path)))
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "wb") as fp:
+            fp.write(raw)
+        os.replace(tmp, path)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+    return path
+
+
+def export_to_structure_nbt(blocks_data, output_path):
+    """
+    导出 Java 版 1.13+ 结构方块格式（gzip 压缩的 .nbt）。
+
+    blocks_data 支持：
+      - [{"x":0,"y":64,"z":0,"block":"minecraft:stone"}, ...]
+      - {(0,64,0): "minecraft:stone", ...}
+      - {(x,z): [(y0,y1,bid), ...]}（即 core 的 extras）
+      - {"extras": extras, "block_entities": [...]}
+      - 世界目录、已有结构 NBT root、或 .json 文件路径
+    方块 entry 的 pos 会转换为相对坐标；block entity 的 NBT 会合并到对应
+    blocks[].nbt，并移除其中的绝对 x/y/z，避免结构加载时坐标错位。
+    """
+    records, lo, _hi, size = _export_prepare(blocks_data)
+    palette = []
+    palette_index = {}
+    block_entries = []
+    for rec in records:
+        key = rec["state"]
+        idx = palette_index.get(key)
+        if idx is None:
+            name, props = _export_state_parts(rec["state"])
+            idx = len(palette)
+            palette_index[key] = idx
+            palette.append(_export_palette_entry(name, props))
+        rel = (rec["x"] - lo[0], rec["y"] - lo[1], rec["z"] - lo[2])
+        entry = Cmp(pos=Lst([I(rel[0]), I(rel[1]), I(rel[2])], T_INT), state=I(idx))
+        tag = _export_block_entity_tag(rec)
+        if tag is not None:
+            payload = dict(tag[1])
+            if "Id" in payload and "id" not in payload:
+                payload["id"] = payload.pop("Id")
+            entry[1]["nbt"] = Cmp(**payload)
+        block_entries.append(entry)
+    root = Cmp(
+        DataVersion=I(DVER),
+        size=Lst([I(size[0]), I(size[1]), I(size[2])], T_INT),
+        palette=Lst(palette, T_CMP),
+        blocks=Lst(block_entries, T_CMP),
+        entities=Lst([], T_CMP),
+    )
+    raw = gzip.compress(enc_root(*root), 6)
+    path = _export_write_bytes(output_path, raw)
+    return {"format": "structure_nbt", "path": path, "size": size,
+            "blocks": len(block_entries), "palette": len(palette),
+            "bytes": len(raw)}
+
+
+def _export_material_spec(name):
+    """按方块名分配稳定的 RGB / 透明度；未知方块用确定性调色板兜底。"""
+    base = name.split("[", 1)[0]
+    lower = base.lower()
+    rules = (
+        ("water", (0.10, 0.32, 0.70), 0.62),
+        ("lava", (0.95, 0.32, 0.05), 1.0),
+        ("grass", (0.24, 0.62, 0.24), 1.0),
+        ("leaves", (0.16, 0.48, 0.18), 1.0),
+        ("sand", (0.82, 0.77, 0.52), 1.0),
+        ("red_sand", (0.66, 0.36, 0.18), 1.0),
+        ("snow", (0.92, 0.96, 1.0), 1.0),
+        ("ice", (0.52, 0.76, 0.92), 0.75),
+        ("glass", (0.60, 0.82, 0.92), 0.42),
+        ("quartz", (0.90, 0.88, 0.82), 1.0),
+        ("stone", (0.48, 0.48, 0.50), 1.0),
+        ("cobble", (0.36, 0.36, 0.38), 1.0),
+        ("brick", (0.55, 0.24, 0.16), 1.0),
+        ("wood", (0.55, 0.36, 0.18), 1.0),
+        ("log", (0.42, 0.28, 0.14), 1.0),
+        ("coal", (0.10, 0.10, 0.10), 1.0),
+        ("iron", (0.62, 0.64, 0.66), 1.0),
+        ("gold", (0.90, 0.72, 0.22), 1.0),
+        ("redstone", (0.55, 0.05, 0.05), 1.0),
+        ("diamond", (0.25, 0.75, 0.75), 1.0),
+        ("emerald", (0.12, 0.68, 0.34), 1.0),
+        ("netherrack", (0.45, 0.12, 0.12), 1.0),
+        ("end_stone", (0.78, 0.78, 0.48), 1.0),
+        ("obsidian", (0.10, 0.06, 0.18), 1.0),
+        ("concrete", (0.55, 0.55, 0.55), 1.0),
+        ("terracotta", (0.68, 0.42, 0.28), 1.0),
+        ("wool", (0.82, 0.82, 0.82), 1.0),
+        ("copper", (0.45, 0.62, 0.48), 1.0),
+    )
+    for needle, color, alpha in rules:
+        if needle in lower:
+            return color, alpha
+    fallback = (
+        (0.55, 0.42, 0.30), (0.35, 0.48, 0.58), (0.45, 0.55, 0.35),
+        (0.66, 0.45, 0.35), (0.40, 0.40, 0.46), (0.58, 0.58, 0.38),
+        (0.30, 0.55, 0.55), (0.62, 0.35, 0.45),
+    )
+    idx = zlib.crc32(lower.encode("utf-8")) & 0xffffffff
+    return fallback[idx % len(fallback)], 1.0
+
+
+def _export_material_name(name):
+    base = name.split("[", 1)[0]
+    safe = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in base)
+    return "mc_%s_%08x" % (safe[:38], zlib.crc32(base.encode("utf-8")) & 0xffffffff)
+
+
+def export_to_obj(blocks_data, output_dir):
+    """
+    纯标准库导出 Wavefront OBJ + MTL。
+
+    每个非空气方块都写 8 个顶点；6 个面按邻居占用情况剔除内部面。
+    输出目录里生成 model.obj / model.mtl，返回路径和统计信息。
+    """
+    records, lo, _hi, size = _export_prepare(blocks_data)
+    records.sort(key=lambda r: (r["y"], r["z"], r["x"]))
+    target = os.path.abspath(os.path.expanduser(str(output_dir)))
+    if target.lower().endswith(".obj"):
+        obj_path = target
+        stem = os.path.splitext(obj_path)[0]
+        mtl_path = stem + ".mtl"
+    else:
+        os.makedirs(target, exist_ok=True)
+        obj_path = os.path.join(target, "model.obj")
+        mtl_path = os.path.join(target, "model.mtl")
+    mtl_name = os.path.basename(mtl_path)
+
+    occupied = {(r["x"], r["y"], r["z"]) for r in records}
+    materials = {}
+    for rec in records:
+        base = rec["name"].split("[", 1)[0]
+        if base not in materials:
+            materials[base] = _export_material_name(base)
+
+    vertex_lines = []
+    face_lines = []
+    vertex_count = 0
+    face_count = 0
+    cube_faces = (
+        ((-1, 0, 0), (0, 3, 7, 4)),
+        ((1, 0, 0), (1, 5, 6, 2)),
+        ((0, -1, 0), (0, 1, 2, 3)),
+        ((0, 1, 0), (4, 7, 6, 5)),
+        ((0, 0, -1), (0, 4, 5, 1)),
+        ((0, 0, 1), (3, 2, 6, 7)),
+    )
+    for rec in records:
+        x = rec["x"] - lo[0]
+        y = rec["y"] - lo[1]
+        z = rec["z"] - lo[2]
+        base = vertex_count + 1
+        corners = (
+            (x, y, z), (x + 1, y, z),
+            (x + 1, y, z + 1), (x, y, z + 1),
+            (x, y + 1, z), (x + 1, y + 1, z),
+            (x + 1, y + 1, z + 1), (x, y + 1, z + 1),
+        )
+        for cx, cy, cz in corners:
+            vertex_lines.append("v %d %d %d" % (cx, cy, cz))
+        vertex_count += 8
+        material = materials[rec["name"].split("[", 1)[0]]
+        for (dx, dy, dz), face in cube_faces:
+            neighbour = (rec["x"] + dx, rec["y"] + dy, rec["z"] + dz)
+            if neighbour in occupied:
+                continue
+            a, b, c, d = face
+            face_lines.append("usemtl %s" % material)
+            face_lines.append("f %d %d %d %d" % (base + a, base + b, base + c, base + d))
+            face_count += 1
+
+    mtl_lines = ["# MC-OSM-Generator material library", ""]
+    for base, material in materials.items():
+        color, alpha = _export_material_spec(base)
+        mtl_lines.append("newmtl %s" % material)
+        mtl_lines.append("Ka 0.18 0.18 0.18")
+        mtl_lines.append("Kd %.4f %.4f %.4f" % color)
+        mtl_lines.append("Ks 0.04 0.04 0.04")
+        mtl_lines.append("Ns 8.0")
+        mtl_lines.append("d %.4f" % alpha)
+        mtl_lines.append("illum 2")
+        mtl_lines.append("")
+    obj_lines = [
+        "# MC-OSM-Generator OBJ export",
+        "# size: %d x %d x %d" % size,
+        "mtllib %s" % mtl_name,
+        "o MinecraftModel",
+    ]
+    obj_lines.extend(vertex_lines)
+    obj_lines.extend(face_lines)
+    _export_write_bytes(mtl_path, ("\n".join(mtl_lines) + "\n").encode("utf-8"))
+    _export_write_bytes(obj_path, ("\n".join(obj_lines) + "\n").encode("utf-8"))
+    return {"format": "obj", "obj": obj_path, "mtl": mtl_path,
+            "size": size, "blocks": len(records), "vertices": vertex_count,
+            "faces": face_count, "materials": len(materials)}
+
+
+def export_to_sponge_schem(blocks_data, output_path):
+    """导出 Sponge Schematic Version 2（.schem），BlockData 使用 VarInt。"""
+    records, lo, _hi, size = _export_prepare(blocks_data)
+    records.sort(key=lambda r: (r["y"], r["z"], r["x"]))
+    width, height, length = size
+    by_pos = {(r["x"], r["y"], r["z"]): r for r in records}
+    palette = {"minecraft:air": 0}
+    data = bytearray()
+    block_entities = []
+    for y in range(height):
+        for z in range(length):
+            for x in range(width):
+                rec = by_pos.get((x + lo[0], y + lo[1], z + lo[2]))
+                state = rec["state"] if rec else "minecraft:air"
+                idx = palette.get(state)
+                if idx is None:
+                    idx = len(palette)
+                    palette[state] = idx
+                data += _varint(idx)
+                if rec:
+                    tag = _export_block_entity_tag(rec)
+                    if tag is not None:
+                        payload = dict(tag[1])
+                        payload.pop("id", None)
+                        payload.pop("Id", None)
+                        payload.pop("x", None)
+                        payload.pop("y", None)
+                        payload.pop("z", None)
+                        payload["Pos"] = (T_IARR, [x, y, z])
+                        payload["Id"] = Str(_export_block_entity_id(rec["name"]))
+                        block_entities.append(Cmp(**payload))
+    schematic = Cmp(
+        Version=I(2),
+        DataVersion=I(DVER),
+        Width=S(width),
+        Height=S(height),
+        Length=S(length),
+        Offset=Cmp(x=I(0), y=I(0), z=I(0)),
+        PaletteMax=I(len(palette)),
+        Palette=(T_CMP, {k: I(v) for k, v in palette.items()}),
+        BlockData=(T_BARR, bytes(data)),
+        BlockEntities=Lst(block_entities, T_CMP),
+        Metadata=Cmp(Name=Str(WORLD), Author=Str("mc-mapgen"),
+                     Description=Str("OSM %s" % WORLD)),
+    )
+    raw = gzip.compress(enc_root(T_CMP, {"Schematic": schematic}), 6)
+    path = _export_write_bytes(output_path, raw)
+    return {"format": "sponge_schem", "path": path, "size": size,
+            "blocks": len(records), "palette": len(palette),
+            "block_entities": len(block_entities), "bytes": len(raw)}
+
+
 def _chunk_job(task):
     """子进程里跑一单：只吃纯数据，不碰事件循环，也不改全局状态。"""
     if isinstance(task, dict):
