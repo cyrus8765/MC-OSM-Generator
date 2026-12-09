@@ -22,7 +22,7 @@ import core
 BUILD_RE = re.compile(r"生成建筑\s*(\d+)\s*/\s*(\d+)")
 
 
-CURRENT_VERSION = "2.1.0"
+CURRENT_VERSION = "2.1.3"
 
 
 def _configure_stdio():
