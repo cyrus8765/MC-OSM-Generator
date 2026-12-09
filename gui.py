@@ -93,8 +93,8 @@ PLUGIN_MAX_BYTES = 2 * 1024 * 1024
 
 GITHUB_URL = "https://github.com/cyrus8765/MC-OSM-Generator"
 PROJECT_NAME = "MC-OSM-Generator"
-VERSION = "v1.9 · PLUGIN MARKET"
-CURRENT_VERSION = "1.9.0"
+VERSION = "v2.1.0 · STREAMING EXPORT"
+CURRENT_VERSION = "2.1.0"
 RELEASE_API = "https://api.github.com/repos/cyrus8765/MC-OSM-Generator/releases/latest"
 
 BG = "#0b0f17"
