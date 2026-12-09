@@ -20,6 +20,7 @@ core.py —— Minecraft Java 版（1.18+ / 1.20.4）地图生成内核。
 """
 
 import gzip
+import importlib.util
 import json
 import math
 import os
@@ -28,8 +29,10 @@ import struct
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from io import BytesIO
 
 try:
@@ -96,6 +99,8 @@ SHOP_TYPES = ("retail", "commercial", "office", "supermarket", "kiosk", "shop",
               "hotel", "restaurant", "warehouse", "industrial", "garage")
 
 ROAD_ON = True
+BRIDGE_ON = True
+METRO_ON = True
 ROAD_WIDTH_MAIN = 3
 ROAD_WIDTH_WALK = 1
 RIVER_WIDTH = 2
@@ -130,7 +135,11 @@ EDGE_RING_H = 30
 EDGE_OCEAN_W = 20
 SEA_FLOOR = 40
 WORKERS = 1
+MAX_WORKERS = 1
 BLOCK_M = 1.0
+PALETTE_OVERRIDES = {}
+PALETTE_ROLE_OVERRIDES = {}
+ENTITY_LIST = []
 EDGE_OCEAN = False
 SURF = {}
 BIOME = {}
@@ -443,6 +452,50 @@ def render_preview(H, path, extras=None, size=512):
     return path
 
 
+def render_height_preview(H, path, size=256):
+    """
+    纯高度灰度图：越高越白，ImageDraw 逐点绘制。
+    用于 preview.png / GUI 动态切片，不掺任何材质颜色。
+    """
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    size = max(32, int(size))
+    img = Image.new("L", (size, size), 0)
+    draw = ImageDraw.Draw(img)
+    hmin = min(min(r) for r in H)
+    hmax = max(max(r) for r in H)
+    span = max(1, hmax - hmin)
+    for py in range(size):
+        z = min(MAP_SIZE - 1, int(py * MAP_SIZE / float(size)))
+        row = H[z]
+        for px in range(size):
+            x = min(MAP_SIZE - 1, int(px * MAP_SIZE / float(size)))
+            shade = int(255 * (row[x] - hmin) / float(span))
+            draw.point((px, py), fill=max(0, min(255, shade)))
+    img.save(path)
+    return path
+
+
+def _write_progress_preview(H, path, extras=None, size=256):
+    """原子写一张低分辨率灰度进度图，GUI 轮询读取时不会读到半张 PNG。"""
+    if not path:
+        return None
+    tmp = path + ".tmp.png"
+    try:
+        render_height_preview(H, tmp, size)
+        os.replace(tmp, path)
+        return path
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        return None
+
+
 # ============================================================================
 # NBT 编码层
 # ============================================================================
@@ -618,10 +671,12 @@ def smoothstep(t):
     return t * t * (3.0 - 2.0 * t)
 
 
-_SNAPSHOT_NAMES = ("MAP_SIZE", "MAP_W", "FIT_EXISTING", "FIT_RADIUS", "EDGE_MODE",
+_SNAPSHOT_NAMES = ("WORKERS", "MAX_WORKERS", "BLOCK_M", "FALL_CELLS",
+                   "PALETTE_OVERRIDES", "PALETTE_ROLE_OVERRIDES", "ENTITY_LIST",
+                   "MAP_SIZE", "MAP_W", "FIT_EXISTING", "FIT_RADIUS", "EDGE_MODE",
                    "TAPER", "BLEND_TARGET_Y", "PLATFORM", "WINDOW_ON", "WINDOW_SPACING",
                    "WINDOW_HEIGHT", "MIN_WALL_FOR_WINDOW", "ROOF_ON", "SEED", "WORLD",
-                   "ROAD_ON", "WATER_ON", "TREE_ON", "PARKS_ON", "WATER_DEPTH",
+                   "ROAD_ON", "BRIDGE_ON", "METRO_ON", "WATER_ON", "TREE_ON", "PARKS_ON", "WATER_DEPTH",
                    "ROOF_STYLE", "ROOF_RISE_MAX", "ROOF_FLIP", "FLOOR_ON",
                    "FLOOR_STEP", "FLOOR_MIN_HEIGHT", "DEM_Y_MIN", "DEM_Y_MAX",
                    "ROAD_WIDTH_MAIN", "ROAD_WIDTH_WALK", "RIVER_WIDTH", "GABLE_TYPES",
@@ -816,6 +871,18 @@ BID_BARS = _add_block(BARS_BLOCK)
 BID_BLACK = _add_block(BLACK_CONCRETE_BLOCK)
 BID_GOLD = _add_block(GOLD_BLOCK)
 BID_RAIL = _add_block(RAIL_BLOCK, {"shape": "north_south"})
+
+# ---- 红石交通 / POI（后追加，保持旧 id 不变）----
+BID_REPEATER = _add_block("minecraft:repeater", {
+    "facing": "north", "delay": "2", "locked": "false", "powered": "false"})
+BID_REDSTONE_TORCH = _add_block("minecraft:redstone_torch", {"lit": "true"})
+BID_REDSTONE_WIRE = _add_block("minecraft:redstone_wire", {"power": "0"})
+BID_POWERED_RAIL = _add_block("minecraft:powered_rail", {
+    "shape": "north_south", "powered": "true", "waterlogged": "false"})
+BID_QUARTZ_STAIR = _add_block("minecraft:quartz_stairs", {
+    "facing": "south", "half": "bottom", "shape": "straight"})
+BID_QUARTZ_SLAB = _add_block("minecraft:quartz_slab", {
+    "type": "bottom", "waterlogged": "false"})
 
 # ---- 桥梁专用（石砖系列，81 起）----
 BID_COBBLE = _add_block("minecraft:cobblestone")
@@ -1109,6 +1176,111 @@ class OverpassError(Exception):
     """Overpass 全镜像失败时抛这个，上层负责降级成纯地形。"""
 
 
+def _strip_xml_ns(tag):
+    return str(tag).rsplit("}", 1)[-1]
+
+
+def _parse_osm_xml(path, emit=None):
+    """把 .osm / .xml 解析成 Overpass 风格的 node / way / relation 元素。"""
+    tree = ET.parse(path)
+    root = tree.getroot()
+    nodes = {}
+    raw_ways = []
+    raw_relations = []
+    for el in list(root):
+        kind = _strip_xml_ns(el.tag)
+        if kind == "node":
+            try:
+                lon, lat = float(el.attrib["lon"]), float(el.attrib["lat"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            tags = {_strip_xml_ns(t.attrib.get("k", "")): t.attrib.get("v", "")
+                    for t in list(el) if _strip_xml_ns(t.tag) == "tag"}
+            nodes[el.attrib.get("id")] = {"type": "node", "id": el.attrib.get("id"),
+                                          "lon": lon, "lat": lat, "tags": tags}
+        elif kind == "way":
+            refs = []
+            tags = {}
+            for child in list(el):
+                ck = _strip_xml_ns(child.tag)
+                if ck == "nd":
+                    refs.append(child.attrib.get("ref"))
+                elif ck == "tag":
+                    tags[_strip_xml_ns(child.attrib.get("k", ""))] = child.attrib.get("v", "")
+            raw_ways.append((el.attrib.get("id"), refs, tags))
+        elif kind == "relation":
+            members = []
+            tags = {}
+            for child in list(el):
+                ck = _strip_xml_ns(child.tag)
+                if ck == "member":
+                    members.append({"type": child.attrib.get("type"),
+                                    "ref": child.attrib.get("ref"),
+                                    "role": child.attrib.get("role")})
+                elif ck == "tag":
+                    tags[_strip_xml_ns(child.attrib.get("k", ""))] = child.attrib.get("v", "")
+            raw_relations.append((el.attrib.get("id"), members, tags))
+    ways = {}
+    for wid, refs, tags in raw_ways:
+        geom = []
+        for ref in refs:
+            node = nodes.get(str(ref))
+            if node:
+                geom.append({"lon": node["lon"], "lat": node["lat"]})
+        ways[str(wid)] = {"type": "way", "id": wid, "tags": tags, "geometry": geom}
+    relations = []
+    for rid, members, tags in raw_relations:
+        out_members = []
+        for m in members:
+            mm = dict(m)
+            if m.get("type") == "way":
+                way = ways.get(str(m.get("ref")))
+                if way:
+                    mm["geometry"] = way["geometry"]
+            out_members.append(mm)
+        relations.append({"type": "relation", "id": rid, "tags": tags,
+                          "members": out_members})
+    elements = list(nodes.values()) + list(ways.values()) + relations
+    _emit(emit, "[i] 解析 OSM XML：%d 个 node / %d 个 way / %d 个 relation" % (
+        len(nodes), len(ways), len(relations)))
+    return elements
+
+
+def load_local_osm(path, emit=None):
+    """
+    读取本地 OSM 数据，支持：
+      - Overpass JSON：{"elements":[...]} 或直接 elements 列表；
+      - GeoJSON：交给 load_custom_geojson；
+      - OSM XML：.osm / .xml，解析 node / way / relation 及 way 的 nd 引用。
+    """
+    if not path:
+        return []
+    path = os.path.abspath(os.path.expanduser(str(path)))
+    if not os.path.isfile(path):
+        raise ValueError("本地 OSM 文件不存在：%s" % path)
+    lower = path.lower()
+    if lower.endswith((".osm", ".xml")):
+        return _parse_osm_xml(path, emit)
+    with open(path, "r", encoding="utf-8") as fp:
+        data = json.load(fp)
+    if isinstance(data, dict) and data.get("type") in (
+            "FeatureCollection", "Feature", "Polygon", "MultiPolygon",
+            "LineString", "MultiLineString", "GeometryCollection"):
+        els = load_custom_geojson(path)
+        _emit(emit, "[i] 解析本地 GeoJSON：%d 个 way" % len(els))
+        return els
+    if isinstance(data, dict):
+        els = data.get("elements", [])
+    elif isinstance(data, list):
+        els = data
+    else:
+        els = []
+    if not isinstance(els, list):
+        raise ValueError("本地 OSM JSON 的 elements 必须是数组")
+    _emit(emit, "[i] 解析本地 OSM JSON：%d 个元素" % len(els))
+    return els
+
+
 def fetch_osm(bbox, emit=None, use_cache=True, cache_dir=".", osm_file=""):
     """
     取 OSM 原始 elements。优先级：本地文件 > 缓存 > Overpass 多镜像。
@@ -1116,11 +1288,7 @@ def fetch_osm(bbox, emit=None, use_cache=True, cache_dir=".", osm_file=""):
     由 generate_world 接住降级成纯地形，绝不把异常甩给前端。
     """
     if osm_file:
-        if not os.path.exists(osm_file):
-            raise RuntimeError("指定的 OSM 文件不存在：%s" % osm_file)
-        with open(osm_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        els = data.get("elements", []) if isinstance(data, dict) else data
+        els = load_local_osm(osm_file, emit)
         _emit(emit, "[i] 从本地文件读取 OSM 数据：%s（%d 个元素）" % (osm_file, len(els)))
         return els
 
@@ -1170,6 +1338,91 @@ def fetch_osm(bbox, emit=None, use_cache=True, cache_dir=".", osm_file=""):
                         + ("（最后一次：%s）" % type(last_err).__name__ if last_err else ""))
 
 
+
+def load_custom_geojson(path):
+    """
+    读取本地 GeoJSON，转成 core 内部与 Overpass 相同的 way 元素结构。
+    Polygon / MultiPolygon 默认当建筑；LineString / MultiLineString 默认当道路。
+    也识别 building / highway / waterway / natural / leisure / landuse / amenity / shop
+    等常见属性，后续直接复用 parse_buildings / parse_roads / parse_water / parse_parks。
+    """
+    with open(path, "r", encoding="utf-8") as fp:
+        data = json.load(fp)
+    if isinstance(data, dict) and data.get("type") == "FeatureCollection":
+        features = data.get("features", [])
+    elif isinstance(data, dict) and data.get("type") == "Feature":
+        features = [data]
+    elif isinstance(data, dict) and data.get("type") in (
+            "Polygon", "MultiPolygon", "LineString", "MultiLineString", "GeometryCollection"):
+        features = [{"type": "Feature", "properties": {}, "geometry": data}]
+    else:
+        features = []
+    elements = []
+    next_id = [1]
+
+    def tags_from(props, geom_type):
+        tags = {}
+        if isinstance(props, dict):
+            for key in ("building", "building:levels", "highway", "waterway",
+                        "natural", "leisure", "landuse", "amenity", "shop",
+                        "historic", "tourism", "name", "ref"):
+                if key in props and props[key] is not None:
+                    tags[key] = str(props[key])
+        if geom_type in ("Polygon", "MultiPolygon"):
+            if not any(k in tags for k in ("building", "amenity", "shop", "historic",
+                                           "tourism", "waterway", "natural",
+                                           "leisure", "landuse")):
+                tags["building"] = "yes"
+            elif ("amenity" in tags or "shop" in tags) and "building" not in tags:
+                tags["building"] = "yes"
+        elif geom_type in ("LineString", "MultiLineString"):
+            if not any(k in tags for k in ("highway", "waterway")):
+                tags["highway"] = "residential"
+        return tags
+
+    def add_way(coords, tags):
+        geom = []
+        for c in coords or []:
+            if not isinstance(c, (list, tuple)) or len(c) < 2:
+                continue
+            try:
+                geom.append({"lon": float(c[0]), "lat": float(c[1])})
+            except (TypeError, ValueError):
+                continue
+        if len(geom) < 2:
+            return
+        elements.append({"type": "way", "id": next_id[0], "tags": dict(tags),
+                         "geometry": geom})
+        next_id[0] += 1
+
+    def walk(geom, props):
+        if not isinstance(geom, dict):
+            return
+        gt = str(geom.get("type") or "")
+        if gt == "GeometryCollection":
+            for child in geom.get("geometries", []) or []:
+                walk(child, props)
+            return
+        tags = tags_from(props, gt)
+        coords = geom.get("coordinates")
+        if gt == "Polygon" and coords:
+            add_way(coords[0], tags)
+        elif gt == "MultiPolygon" and coords:
+            for poly in coords:
+                if poly:
+                    add_way(poly[0], tags)
+        elif gt == "LineString" and coords:
+            add_way(coords, tags)
+        elif gt == "MultiLineString" and coords:
+            for line in coords:
+                add_way(line, tags)
+
+    for feat in features:
+        if not isinstance(feat, dict):
+            continue
+        walk(feat.get("geometry"), feat.get("properties") or {})
+    return elements
+
 def ring_of_geometry(geom):
     pts = []
     for p in geom:
@@ -1199,6 +1452,55 @@ def _pick(options, seed_text):
         return BID_BRICK
     k = zlib.crc32(seed_text.encode("utf-8")) % len(options)
     return options[k]
+
+
+def _block_id_by_name(name):
+    """按完整方块 ID 查 id；不存在就动态追加，方便自定义 palette 引入新方块。"""
+    raw = str(name or "").strip()
+    if not raw:
+        return BID_AIR
+    if ":" not in raw:
+        raw = "minecraft:" + raw
+    for i, b in enumerate(BLOCKS):
+        if b == raw:
+            return i
+    return _add_block(raw)
+
+
+def load_palette(json_path):
+    """
+    加载自定义材质映射：{"bricks": "minecraft:quartz_block"}。
+    支持两种 key：
+      - 角色名 wall / roof / floor / window：直接替换该角色；
+      - 方块名（bricks / minecraft:bricks）：替换所有返回该默认方块的位置。
+    返回 {"blocks": {旧id: 新id}, "roles": {角色: 新id}}，并设置模块级覆盖表。
+    """
+    with open(json_path, "r", encoding="utf-8") as fp:
+        data = json.load(fp)
+    if not isinstance(data, dict):
+        raise ValueError('palette.json 必须是对象：{"bricks": "minecraft:quartz_block"}')
+    by_bid = {}
+    roles = {}
+    for key, value in data.items():
+        dst = _block_id_by_name(value)
+        k = str(key).strip().lower()
+        if k in ("wall", "roof", "floor", "window"):
+            roles[k] = dst
+        else:
+            by_bid[_block_id_by_name(k)] = dst
+    globals()["PALETTE_OVERRIDES"] = by_bid
+    globals()["PALETTE_ROLE_OVERRIDES"] = roles
+    return {"blocks": by_bid, "roles": roles}
+
+
+def _apply_palette(mat):
+    """把 material_for 的结果过一遍自定义 palette；未知角色保持默认。"""
+    for role in ("wall", "roof", "floor", "window"):
+        if role in PALETTE_ROLE_OVERRIDES:
+            mat[role] = PALETTE_ROLE_OVERRIDES[role]
+        elif mat.get(role) in PALETTE_OVERRIDES:
+            mat[role] = PALETTE_OVERRIDES[mat[role]]
+    return mat
 
 
 def material_for(tags):
@@ -1261,9 +1563,10 @@ def material_for(tags):
         window = BID_GLASS
         style = "gable"
 
-    return {"wall": wall, "roof": roof, "floor": floor, "window": window,
-            "roof_style": style, "tall_glass": tall, "kind": kind,
-            "spire": b in SPIRE_TYPES or amen in ("place_of_worship",) or hist in ("church",)}
+    mat = {"wall": wall, "roof": roof, "floor": floor, "window": window,
+           "roof_style": style, "tall_glass": tall, "kind": kind,
+           "spire": b in SPIRE_TYPES or amen in ("place_of_worship",) or hist in ("church",)}
+    return _apply_palette(mat)
 
 
 def parse_buildings(elements):
@@ -1755,6 +2058,9 @@ def apply_roads(ground, H, roads, proj, emit=None, limit=None, skip=None):
         if len(inside) < 3:
             continue
         for (a, b) in wet_spans(inside, wet):
+            if not BRIDGE_ON:
+                bridge_skip += 1
+                continue
             if b - a + 1 > BRIDGE_MAX_SPAN:
                 bridge_skip += 1
                 continue
@@ -2057,10 +2363,96 @@ def apply_street_props(extras, H, roads, proj, occupied, road_keys, rnd, emit=No
     return lamps, zebras // 3
 
 
+def _road_owner_map(roads, proj, limit=None):
+    """每格道路被哪些道路覆盖，用于找真正的十字路口。"""
+    owners = {}
+    lim = MAP_W if limit is None else limit
+    for ri, r in enumerate(roads):
+        pts = [proj(lon, lat) for lon, lat in r["line"]]
+        for (x, z) in thick_cells(pts, r["width"]):
+            if 0 <= x < lim and 0 <= z < lim:
+                owners.setdefault((x, z), set()).add(ri)
+    return owners
+
+
+def _cluster_cells(cells, radius=3):
+    """把连续的路口格压成少数中心点，避免每个方块都放一套红石时钟。"""
+    out = []
+    for (x, z) in sorted(cells):
+        for c in out:
+            if abs(c[0] - x) <= radius and abs(c[1] - z) <= radius:
+                break
+        else:
+            out.append((x, z))
+    return out
+
+
+def apply_traffic(extras, H, roads, proj, occupied, road_keys, rnd, emit=None):
+    """
+    红石交通：
+      - 两条以上道路重叠的格子压成路口，在地表下 2 格放中继器 + 红石火把；
+      - 路口四向立红绿灯柱（黑混凝土 + 红/绿玻璃板 + 红石灯）；
+      - 主干道每 20 格把路面换成动力铁轨，并在铁轨上方登记矿车实体。
+    """
+    owners = _road_owner_map(roads, proj)
+    cross = [c for c, rs in owners.items() if len(rs) >= 2 and c in road_keys]
+    centers = _cluster_cells(cross, 3)
+    lights = 0
+    for (x, z) in centers[:64]:
+        if (x, z) in occupied:
+            continue
+        h = H[z][x]
+        y = max(BASE_Y + 1, h - 2)
+        add_seg(extras, (x, z), (y, y, BID_REPEATER))
+        for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            if 0 <= x + dx < MAP_W and 0 <= z + dz < MAP_W:
+                add_seg(extras, (x + dx, z + dz), (y, y, BID_REDSTONE_TORCH))
+                add_seg(extras, (x + dx, z + dz), (y + 1, y + 1, BID_REDSTONE_WIRE))
+        for i, (dx, dz) in enumerate(((1, 0), (-1, 0), (0, 1), (0, -1))):
+            lx, lz = x + dx * 2, z + dz * 2
+            if not (0 <= lx < MAP_W and 0 <= lz < MAP_W):
+                continue
+            if (lx, lz) in occupied:
+                continue
+            lh = H[lz][lx]
+            add_seg(extras, (lx, lz), (lh + 1, lh + 2, BID_BLACK))
+            lamp = BID_PANEL_GREEN if i % 2 == 0 else BID_PANEL_RED
+            add_seg(extras, (lx, lz), (lh + 3, lh + 3, lamp))
+            add_seg(extras, (lx, lz), (lh + 4, lh + 4, BID_LAMP_RED))
+            lights += 1
+    rails = 0
+    for r in roads:
+        if rails >= 64:
+            break
+        if r.get("kind") != "main":
+            continue
+        pts = [proj(lon, lat) for lon, lat in r["line"]]
+        for (fx, fz) in walk_line(pts, 20):
+            x, z = int(round(fx)), int(round(fz))
+            if not (0 <= x < MAP_W and 0 <= z < MAP_W):
+                continue
+            if (x, z) not in road_keys or (x, z) in occupied:
+                continue
+            h = H[z][x]
+            add_seg(extras, (x, z), (h, h, BID_POWERED_RAIL))
+            ENTITY_LIST.append({"id": "minecraft:minecart", "x": x + 0.5,
+                                "y": h + 1.0, "z": z + 0.5})
+            rails += 1
+            if rails >= 64:
+                break
+    _emit(emit, "[+] 红石交通：路口 %d 个，红绿灯 %d 盏，动力铁轨 %d 段，矿车 %d 辆" % (
+        len(centers), lights, rails, len(ENTITY_LIST)))
+    return {"intersections": len(centers), "lights": lights, "rails": rails,
+            "minecarts": len(ENTITY_LIST)}
+
+
 def apply_poi(extras, H, elements, proj, occupied, road_keys, rnd, emit=None):
     """
-    现实 POI 落地：公交站做石英雨棚 + 橡木台阶长椅，ATM / 厕所做 1x1 小亭，
-    长椅用倒放楼梯，便利店没有建筑轮廓就强行盖一间 5x5 的小卖部。
+    POI 节点落地：
+      - amenity=bus_station：3x3 石英雨棚（四角石英柱 + 石英台阶/台阶板顶）；
+      - amenity=bench：倒放木楼梯做椅面；
+      - amenity=atm：铁块机身 + 立式告示牌；
+      - toilets / drinking_water / convenience 保留原有小设施。
     """
     bus = atm = bench = shop = 0
     for e in elements:
@@ -2079,26 +2471,44 @@ def apply_poi(extras, H, elements, proj, occupied, road_keys, rnd, emit=None):
         if not (0 <= x < MAP_W and 0 <= z < MAP_W):
             continue
         h = H[z][x]
-        if amen in ("atm", "toilets"):
-            bid = BID_WALL_IRON if amen == "atm" else BID_WALL_QUARTZ
+        if amen == "atm":
             if (x, z) not in occupied:
-                add_seg(extras, (x, z), (h + 1, h + 2, bid))
+                add_seg(extras, (x, z), (h + 1, h + 2, BID_WALL_IRON))
+                add_seg(extras, (x, z), (h + 3, h + 3, BID_SIGN["south"]))
+                BLOCK_ENTITIES[(x, z)] = {"y": h + 3, "sign": "ATM"}
+                atm += 1
+        elif amen in ("toilets", "drinking_water"):
+            if (x, z) not in occupied:
+                add_seg(extras, (x, z), (h + 1, h + 2, BID_WALL_QUARTZ))
                 add_seg(extras, (x, z), (h + 3, h + 3, BID_BLACK))
                 BLOCK_ENTITIES[(x, z)] = {"y": h + 2,
-                                          "sign": "ATM" if amen == "atm" else "WC"}
+                                          "sign": "WC" if amen == "toilets" else "WATER"}
                 atm += 1
         elif amen == "bench":
             if (x, z) not in occupied:
                 add_seg(extras, (x, z), (h + 1, h + 1, BID_EAVE["south"]))
+                nx, nz = x + 1, z
+                if 0 <= nx < MAP_W and 0 <= nz < MAP_W and (nx, nz) not in occupied:
+                    add_seg(extras, (nx, nz), (H[nz][nx] + 1, H[nz][nx] + 1,
+                                               BID_EAVE["south"]))
                 bench += 1
         elif amen == "bus_station":
             if (x, z) in occupied:
                 continue
-            for (dx, dz) in ((0, 0), (1, 0)):
-                add_seg(extras, (x + dx, z + dz), (h + 1, h + 2, BID_COBBLE_WALL))
-                add_seg(extras, (x + dx, z + dz), (h + 3, h + 3, BID_SLAB))
-            add_seg(extras, (x, z + 1), (h + 1, h + 1, BID_OAK_STAIR["north"]))
-            BLOCK_ENTITIES[(x, z)] = {"y": h + 2, "sign": "BUS"}
+            for dx in range(-1, 2):
+                for dz in range(-1, 2):
+                    cx, cz = x + dx, z + dz
+                    if not (0 <= cx < MAP_W and 0 <= cz < MAP_W):
+                        continue
+                    hh = H[cz][cx]
+                    if abs(dx) == 1 and abs(dz) == 1:
+                        add_seg(extras, (cx, cz), (hh + 1, hh + 2, BID_WALL_QUARTZ))
+                    if abs(dx) == 1 or abs(dz) == 1:
+                        add_seg(extras, (cx, cz), (hh + 3, hh + 3, BID_QUARTZ_STAIR))
+                    else:
+                        add_seg(extras, (cx, cz), (hh + 3, hh + 3, BID_QUARTZ_SLAB))
+            add_seg(extras, (x, z), (h + 4, h + 4, BID_SIGN["south"]))
+            BLOCK_ENTITIES[(x, z)] = {"y": h + 4, "sign": "BUS"}
             bus += 1
         elif shop_tag == "convenience":
             if (x, z) in occupied:
@@ -2111,8 +2521,6 @@ def apply_poi(extras, H, elements, proj, occupied, road_keys, rnd, emit=None):
                     hh = H[cz][cx]
                     edge = max(abs(dx), abs(dz)) == 2
                     bid = BID_WHITE if edge else BID_GLASS
-                    if edge and abs(dx) == 2 and abs(dz) == 2:
-                        bid = BID_WHITE
                     add_seg(extras, (cx, cz), (hh + 1, hh + 2, bid))
                     if edge:
                         add_seg(extras, (cx, cz), (hh + 3, hh + 3, BID_SLAB))
@@ -2121,7 +2529,6 @@ def apply_poi(extras, H, elements, proj, occupied, road_keys, rnd, emit=None):
     _emit(emit, "[+] POI：公交站 %d，ATM/厕所 %d，长椅 %d，便利店 %d" % (
         bus, atm, bench, shop))
     return {"bus": bus, "kiosk": atm, "bench": bench, "shop": shop}
-
 
 # ============================================================================
 # 多边形栅格化
@@ -2736,8 +3143,20 @@ def fill_rows(arr, off, base, y0, y1, val):
     return True
 
 
-def build_chunk(cx, cz, cols, extras, ents=None):
-    """一个区块：地形柱 + 海平面灌水 + 地表材质 + 建筑/植被段 + 生物群系。"""
+def _entity_nbt(rec):
+    """把轻量实体记录转成 Java 版 chunk Entities 列表项。"""
+    return Cmp(
+        id=Str(str(rec.get("id") or "minecraft:minecart")),
+        Pos=Lst([D(float(rec.get("x", 0.0))), D(float(rec.get("y", 0.0))),
+                 D(float(rec.get("z", 0.0)))], T_DOUBLE),
+        Motion=Lst([D(0.0), D(0.0), D(0.0)], T_DOUBLE),
+        Rotation=Lst([F(0.0), F(0.0)], T_FLOAT),
+        OnGround=B(0), Air=S(300), Invulnerable=B(1),
+        PersistenceRequired=B(1))
+
+
+def build_chunk(cx, cz, cols, extras, ents=None, entities=None):
+    """一个区块：地形柱 + 海平面灌水 + 地表材质 + 建筑/植被段 + 实体 + 生物群系。"""
     sea = SEA_LEVEL if SEA_ON else MIN_SURFACE
     top_all = MIN_SURFACE
     for h in cols.values():
@@ -2830,12 +3249,12 @@ def build_chunk(cx, cz, cols, extras, ents=None):
         secs.append(Cmp(Y=B(sy), block_states=bs,
                         biomes=Cmp(palette=Lst([Cmp(Name=Str(biome))]))))
     harr = LArr(pack(hm, 9))
-    harr = LArr(pack(hm, 9))
     return Cmp(
         DataVersion=I(DVER), xPos=I(cx), yPos=I(SEC_MIN), zPos=I(cz),
         Status=Str("minecraft:full"), LastUpdate=L(0), InhabitedTime=L(0),
         isLightOn=B(0), sections=Lst(secs),
         block_entities=Lst(list(ents or []), T_CMP),
+        Entities=Lst([_entity_nbt(e) for e in (entities or [])], T_CMP),
         PostProcessing=Lst([], T_SHORT),
         Heightmaps=Cmp(MOTION_BLOCKING=harr, MOTION_BLOCKING_NO_LEAVES=LArr(pack(hm, 9)),
                        OCEAN_FLOOR=LArr(pack(hm, 9)), WORLD_SURFACE=LArr(pack(hm, 9))),
@@ -2968,39 +3387,100 @@ def _read_world_blocks(world_dir):
     return H, extras
 
 
-def _chunk_job(job):
+def _chunk_job(task):
     """子进程里跑一单：只吃纯数据，不碰事件循环，也不改全局状态。"""
-    cx, cz, cols, extras, ents = job
-    return cx, cz, enc_root(*build_chunk(cx, cz, cols, extras, ents))
+    if isinstance(task, dict):
+        cx, cz = int(task["cx"]), int(task["cz"])
+        cols = task.get("cols") or {}
+        extras = task.get("extras") or {}
+        ents = task.get("ents") or []
+        entities = task.get("entities") or []
+    else:
+        cx, cz, cols, extras, ents = task
+        entities = []
+    return cx, cz, enc_root(*build_chunk(cx, cz, cols, extras, ents, entities))
 
 
-def build_chunks(jobs, workers=1, emit=None):
+def _chunk_runtime_snapshot():
+    """Windows spawn 子进程需要显式带过去的内核状态。"""
+    names = ["BLOCKS", "PALETTE_PROPS", "SURF", "BIOME", "SEA_LEVEL", "SEA_ON",
+             "MIN_SURFACE", "BASE_Y", "DVER", "SEC_MIN", "PLATFORM", "BEACH_BAND",
+             "SNOW_LINE", "ROCK_LINE"]
+    names.extend(n for n in globals() if n.startswith("BID_"))
+    return {n: globals().get(n) for n in names}
+
+
+def _chunk_worker_init(runtime):
+    """在 spawn 出来的子进程里恢复 SURF / BIOME / 海平面等只读运行态。"""
+    if runtime:
+        globals().update(runtime)
+
+
+def build_chunks(jobs, workers=1, emit=None, on_result=None, max_workers=None):
     """
-    多进程编码区块。Linux/macOS 用 fork，子进程天然继承 SURF / BIOME / SEA_LEVEL，
-    不需要把整张地图再腌一遍传过去。
+    ProcessPoolExecutor 区块流水线。
+    每个 job 是轻量 dict：{"cx","cz","cols","extras","ents","entities"}；
+    父进程只负责收 NBT bytes 并汇总 entries，子进程不碰 region 文件。
+    任意任务失败或 300s 超时 -> 取消剩余任务并回退串行，避免死锁。
     """
-    if workers <= 1 or len(jobs) <= 2:
-        out = []
+    jobs = list(jobs)
+    out = []
+    limit = max(1, int(max_workers or workers or 1))
+
+    def handle(result):
+        if on_result is not None:
+            on_result(result)
+        else:
+            out.append(result)
+
+    if limit <= 1 or len(jobs) <= 2:
         for j in jobs:
-            cx, cz, payload = _chunk_job(j)
-            out.append((cx, cz, payload))
+            handle(_chunk_job(j))
         return out
-    from concurrent.futures import ProcessPoolExecutor
+
     import multiprocessing as mp
-    ctx = mp.get_context("fork")
+    method = "spawn" if os.name == "nt" else "fork"
+    ctx = mp.get_context(method)
+    runtime = _chunk_runtime_snapshot() if method == "spawn" else None
+    executor = None
     try:
-        with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
-            res = list(ex.map(_chunk_job, jobs, chunksize=4))
-        _emit(emit, "[+] 并行编码完成：%d 个区块 / %d 进程" % (len(res), workers))
-        return res
-    except Exception as exc:
-        _emit(emit, "[!] 并行失败（%s），回退串行编码" % type(exc).__name__)
-        out = []
-        for j in jobs:
-            cx, cz, payload = _chunk_job(j)
-            out.append((cx, cz, payload))
+        kwargs = {"max_workers": min(limit, max(1, len(jobs))), "mp_context": ctx}
+        if runtime is not None:
+            kwargs["initializer"] = _chunk_worker_init
+            kwargs["initargs"] = (runtime,)
+        executor = ProcessPoolExecutor(**kwargs)
+        futures = {executor.submit(_chunk_job, j): j for j in jobs}
+        pending = set(futures)
+        while pending:
+            done, pending = wait(pending, timeout=300, return_when=FIRST_COMPLETED)
+            if not done:
+                raise TimeoutError("区块任务 300s 未返回")
+            for fut in done:
+                handle(fut.result())
+        executor.shutdown(wait=True)
+        _emit(emit, "[+] 并行编码完成：%d 个区块 / %d 进程" % (
+            len(jobs), kwargs["max_workers"]))
         return out
-
+    except Exception as exc:
+        _emit(emit, "[!] 并行失败（%s），取消剩余任务并回退串行编码" % type(exc).__name__)
+        if executor is not None:
+            try:
+                executor.shutdown(wait=False, cancel_futures=True)
+            except TypeError:
+                try:
+                    executor.shutdown(wait=False)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        seen = set()
+        for j in jobs:
+            cx, cz = (int(j["cx"]), int(j["cz"])) if isinstance(j, dict) else (j[0], j[1])
+            if (cx, cz) in seen:
+                continue
+            seen.add((cx, cz))
+            handle(_chunk_job(j))
+        return out
 
 # ============================================================================
 # region 文件读写（合并式：保留本次没覆盖的旧区块）
@@ -3038,11 +3518,257 @@ def read_region(path):
     return out
 
 
+_AIR_NAMES = frozenset(("minecraft:air", "minecraft:cave_air", "minecraft:void_air"))
+
+
+def _palette_key(entry):
+    """把调色板条目压成可比较的 (Name, sorted Properties) 键，保留原条目。"""
+    name = entry.get("Name", (T_STR, "minecraft:air"))[1]
+    props = entry.get("Properties")
+    pv = props[1] if isinstance(props, tuple) and len(props) > 1 else {}
+    if not isinstance(pv, dict):
+        pv = {}
+    pairs = []
+    for k, v in pv.items():
+        pairs.append((k, v[1] if isinstance(v, tuple) and len(v) > 1 else v))
+    return (name, tuple(sorted(pairs)))
+
+
+def _is_air_entry(entry):
+    return _palette_key(entry)[0] in _AIR_NAMES
+
+
+def _section_states(sec):
+    """解出一个 section 的 4096 个方块调色板条目；缺失或损坏时按空气处理。"""
+    air = {"Name": (T_STR, "minecraft:air")}
+    try:
+        bs = sec.get("block_states")
+        if not bs:
+            return [air] * 4096
+        body = bs[1] if isinstance(bs, tuple) else bs
+        palette = body.get("palette")
+        entries = palette[1][1] if palette else [air]
+        if not entries:
+            entries = [air]
+        data = body.get("data")
+        if data and len(entries) > 1:
+            arr = unpack(data[1], bits_for(len(entries)), 4096)
+        else:
+            arr = [0] * 4096
+        return [entries[i] if 0 <= i < len(entries) else air for i in arr]
+    except Exception:
+        return [air] * 4096
+
+
+def _section_map(root):
+    out = {}
+    try:
+        for sec in root.get("sections", (T_LIST, (T_CMP, [])))[1][1]:
+            out[int(sec["Y"][1])] = sec
+    except Exception:
+        pass
+    return out
+
+
+def _build_merged_section(sy, states, biome):
+    """把合并后的方块条目重新编码成一个 section；全空气返回 None。"""
+    if not any(not _is_air_entry(e) for e in states):
+        return None
+    key_to_idx = {}
+    palette = []
+    indices = []
+    for entry in states:
+        key = _palette_key(entry)
+        idx = key_to_idx.get(key)
+        if idx is None:
+            idx = len(palette)
+            key_to_idx[key] = idx
+            palette.append(entry)
+        indices.append(idx)
+    bs = Cmp(palette=Lst(palette, T_CMP))
+    if len(palette) > 1:
+        bs[1]["data"] = LArr(pack(indices, bits_for(len(palette))))
+    if biome is None:
+        biome = Cmp(palette=Lst([Cmp(Name=Str("minecraft:plains"))], T_CMP))
+    return Cmp(Y=S(sy), block_states=bs, biomes=biome)
+
+
+def _heightmaps_for_sections(section_states):
+    """按合并后的 section 重算 4 张 Heightmaps，避免新楼高于旧 WORLD_SURFACE。"""
+    top = [MIN_SURFACE] * 256
+    for sy, states in section_states.items():
+        base = sy << 4
+        for idx, entry in enumerate(states):
+            if _is_air_entry(entry):
+                continue
+            off = idx & 255
+            y = base + (idx >> 8)
+            if y > top[off]:
+                top[off] = y
+    vals = [min(511, max(0, y + 65)) for y in top]
+    return Cmp(MOTION_BLOCKING=LArr(pack(vals, 9)),
+               MOTION_BLOCKING_NO_LEAVES=LArr(pack(vals, 9)),
+               OCEAN_FLOOR=LArr(pack(vals, 9)),
+               WORLD_SURFACE=LArr(pack(vals, 9)))
+
+
+def _entity_pos(ent):
+    try:
+        return (int(ent["x"][1]), int(ent["y"][1]), int(ent["z"][1]))
+    except Exception:
+        return None
+
+
+_PROTECT_BLOCK_SUFFIX = (
+    "_bed", "chest", "barrel", "furnace", "blast_furnace", "smoker",
+    "hopper", "dispenser", "dropper", "shulker_box", "brewing_stand")
+
+
+def _is_protected_block_name(name):
+    n = str(name)
+    return any(n.endswith(sfx) or n == "minecraft:" + sfx for sfx in _PROTECT_BLOCK_SUFFIX)
+
+
+def _protected_old_coords(old_root, old_secs):
+    """
+    玩家容器 / 床的绝对坐标保护集：
+      - 旧 block_entities 的坐标（箱子、告示牌、熔炉等）；
+      - 旧调色板里所有 *_bed 与容器方块。
+    新生成即使是非空气，也不覆盖这些坐标。
+    """
+    protected = set()
+    try:
+        for ent in old_root.get("block_entities", (T_LIST, (T_CMP, [])))[1][1]:
+            pos = _entity_pos(ent)
+            if pos is not None:
+                protected.add(pos)
+    except Exception:
+        pass
+    for sy, sec in old_secs.items():
+        base = int(sy) << 4
+        for idx, entry in enumerate(_section_states(sec)):
+            name = _palette_key(entry)[0]
+            if not name or name in _AIR_NAMES:
+                continue
+            if _is_protected_block_name(name):
+                protected.add((idx & 15, base + (idx >> 8), (idx >> 4) & 15))
+    return protected
+
+
+def merge_chunk_roots(old_root, new_root, protect_player=True):
+    """
+    增量差异覆盖：
+      - 旧空气格：新方块非空气就填入；
+      - 旧非空气格：新方块非空气且 blockstate 不同 -> 覆盖；
+      - 旧 block_entities 坐标、旧床/箱子/熔炉等容器坐标 -> 永远保留旧方块；
+      - 旧区块独有的 section / 旧 block_entities 原样保留。
+    返回新的 NBT 根节点，不修改入参。
+    """
+    old_secs = _section_map(old_root)
+    new_secs = _section_map(new_root)
+    protected = _protected_old_coords(old_root, old_secs) if protect_player else set()
+    merged_secs = []
+    states_by_y = {}
+    for sy in sorted(set(old_secs) | set(new_secs)):
+        old_sec = old_secs.get(sy)
+        new_sec = new_secs.get(sy)
+        if old_sec is None:
+            states = _section_states(new_sec)
+            biome = new_sec.get("biomes")
+        elif new_sec is None:
+            states = _section_states(old_sec)
+            biome = old_sec.get("biomes")
+        else:
+            old_states = _section_states(old_sec)
+            new_states = _section_states(new_sec)
+            base = int(sy) << 4
+            states = []
+            for i in range(4096):
+                old = old_states[i]
+                new = new_states[i]
+                if _is_air_entry(old):
+                    states.append(new)
+                    continue
+                coord = (i & 15, base + (i >> 8), (i >> 4) & 15)
+                if coord in protected:
+                    states.append(old)
+                elif (not _is_air_entry(new)
+                      and _palette_key(old) != _palette_key(new)):
+                    states.append(new)
+                else:
+                    states.append(old)
+            biome = old_sec.get("biomes", new_sec.get("biomes"))
+        sec = _build_merged_section(sy, states, biome)
+        if sec is not None:
+            merged_secs.append(sec)
+            states_by_y[sy] = states
+
+    out = dict(new_root)
+    out["sections"] = Lst(merged_secs, T_CMP)
+    out["Heightmaps"] = _heightmaps_for_sections(states_by_y)
+
+    old_ents = []
+    try:
+        old_ents = list(old_root.get("block_entities", (T_LIST, (T_CMP, [])))[1][1])
+    except Exception:
+        old_ents = []
+    new_ents = []
+    try:
+        new_ents = list(new_root.get("block_entities", (T_LIST, (T_CMP, [])))[1][1])
+    except Exception:
+        new_ents = []
+    old_pos = {_entity_pos(e) for e in old_ents if _entity_pos(e) is not None}
+    merged_ents = list(old_ents)
+    for ent in new_ents:
+        pos = _entity_pos(ent)
+        if pos is not None and pos not in old_pos:
+            merged_ents.append(ent)
+            old_pos.add(pos)
+    out["block_entities"] = Lst(merged_ents, T_CMP)
+
+    for key in ("structures", "InhabitedTime", "LastUpdate", "PostProcessing", "isLightOn"):
+        if key in old_root:
+            out[key] = old_root[key]
+    return out
+
+
+def merge_chunk_bytes(old_bytes, new_bytes):
+    old_root = dec_root(old_bytes, gunzip=False)
+    new_root = dec_root(new_bytes, gunzip=False)
+    return enc_root(T_CMP, merge_chunk_roots(old_root, new_root))
+
+
 class SaveWriteError(Exception):
     """存档写不进去（被游戏占用 / 没权限 / 磁盘满）时抛这个。"""
 
 
-def write_region(path, entries):
+def write_region(path, entries, incremental=False, merge_indices=None):
+    """
+    写 region 文件。
+
+    incremental=True 时先读取磁盘上的旧区块，对 merge_indices 指定的区块做
+    逐方块差异合并；旧箱子 / 床 / 容器坐标保护，未指定的旧区块原样保留。
+    merge_indices 为 None 时合并 entries 里的所有区块（供直接调用本函数的场景）。
+    """
+    if incremental:
+        old_entries = read_region(path)
+        merged = dict(entries)
+        targets = set(merged) if merge_indices is None else set(merge_indices)
+        for idx in targets:
+            if idx not in old_entries or idx not in merged:
+                continue
+            data, ts = merged[idx]
+            try:
+                data = merge_chunk_bytes(old_entries[idx][0], data)
+            except Exception as exc:
+                raise SaveWriteError("区块 %d 增量合并失败（%s），已停止写入以保护旧存档"
+                                     % (idx, type(exc).__name__))
+            merged[idx] = (data, ts)
+        for idx, value in old_entries.items():
+            if idx not in merged:
+                merged[idx] = value
+        entries = merged
+
     head = bytearray(8192)
     body = bytearray()
     sec = 2
@@ -3056,15 +3782,24 @@ def write_region(path, entries):
         head[4096 + idx * 4:4096 + idx * 4 + 4] = struct.pack(">I", ts)
         body += blob
         sec += n
+    # 先写同目录临时文件，再原子替换：写到一半断电 / 磁盘满也不会毁掉旧存档。
+    tmp_path = path + ".tmp"
     try:
-        with open(path, "wb") as f:
+        with open(tmp_path, "wb") as f:
             f.write(bytes(head) + bytes(body))
+        os.replace(tmp_path, path)
     except PermissionError:
         raise SaveWriteError("无法写入存档目录，请检查 Minecraft 是否正在运行"
                              "锁定了文件，或换一个路径再试")
     except OSError as exc:
         raise SaveWriteError("无法写入存档目录（%s），请检查磁盘空间、"
                              "路径权限，或换一个路径再试" % exc)
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
     return len(head) + len(body)
 
 
@@ -3281,6 +4016,36 @@ def verify_world(world_dir, H, extras, emit=None, max_report=20):
 # ============================================================================
 # 对外主函数
 # ============================================================================
+def load_plugins(plugin_dir=None, emit=None):
+    """
+    扫描根目录 plugins/ 下的所有 .py，动态导入并返回模块列表。
+    单个插件导入失败只记录日志，不影响主生成流程。
+    """
+    base = plugin_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
+    if not os.path.isdir(base):
+        return []
+    modules = []
+    for fn in sorted(os.listdir(base)):
+        if not fn.endswith(".py") or fn.startswith("_"):
+            continue
+        path = os.path.join(base, fn)
+        name = "mc_osm_plugin_" + os.path.splitext(fn)[0]
+        try:
+            spec = importlib.util.spec_from_file_location(name, path)
+            if spec is None or spec.loader is None:
+                raise ImportError("无法创建模块 spec")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if callable(getattr(mod, "generate", None)):
+                modules.append(mod)
+                _emit(emit, "[+] 插件已加载：%s" % fn)
+            else:
+                _emit(emit, "[!] 插件缺少 generate(extras, H, proj)：%s" % fn)
+        except Exception as exc:
+            _emit(emit, "[!] 插件导入失败 %s：%s" % (fn, type(exc).__name__))
+    return modules
+
+
 def generate_world(bbox, save_path, status_callback,
                    map_size=100, heightmap_path=None, world_name=None,
                    use_osm=True, use_cache=True, fit_existing=False,
@@ -3288,7 +4053,11 @@ def generate_world(bbox, save_path, status_callback,
                    seed=None, osm_file="", cache_dir=None,
                    run_verify=True, road_on=True, water_on=True,
                    tree_on=True, roof_style="gable", make_zip=False,
-                   dem=None, schematic=False, workers=None):
+                   dem=None, schematic=False, workers=None, max_workers=None,
+                   bridge_on=True, metro_on=True,
+                   incremental=False, custom_geojson_path=None,
+                   local_osm_path=None, palette_path=None,
+                   progress_preview_path=None):
     """
     生成一个完整的 Minecraft Java 版存档。
 
@@ -3317,6 +4086,26 @@ def generate_world(bbox, save_path, status_callback,
         是否开启 PLATFORM 防虚空保底（基岩封底 + 写满整块地图）。
     seed : int
         世界种子，默认沿用模块常量 SEED。
+    bridge_on : bool
+        是否生成跨水桥梁；关闭后只保留道路，不做桥梁结构。
+    metro_on : bool
+        是否解析 OSM subway 并生成地下铁；关闭后跳过 subway 解析。
+    incremental : bool
+        增量差异覆盖。为 True 时先读取磁盘旧区块：新非空气方块覆盖旧非空气方块，
+        但旧箱子 / 床 / 熔炉 / block_entities 坐标永远保留；新方块填入旧空气格。
+    custom_geojson_path : str
+        本地 GeoJSON 路径。传入后跳过所有 Overpass 网络请求，直接把
+        Polygon 当建筑、LineString 当道路送入现有栅格化流程。
+    local_osm_path : str
+        本地 OSM 文件（.json / .osm / .xml）。传入后完全不请求 Overpass；
+        XML 会解析 node / way / relation，JSON 支持 Overpass 或 GeoJSON。
+    palette_path : str
+        自定义材质映射 JSON，例如 {"bricks": "minecraft:quartz_block"}。
+    max_workers : int
+        本次生成的进程上限；优先于 workers，默认 1。
+    progress_preview_path : str
+        生成过程中的低分辨率缩略图输出路径。GUI 轮询该文件实现动态预览；
+        为 None 时不写进度图。
 
     返回
     ----
@@ -3332,6 +4121,21 @@ def generate_world(bbox, save_path, status_callback,
         raise ValueError("经度不合法：需要 -180 <= west < east <= 180")
     if int(map_size) < 16:
         raise ValueError("map_size 至少 16")
+    if custom_geojson_path:
+        custom_geojson_path = os.path.abspath(os.path.expanduser(str(custom_geojson_path)))
+        if not os.path.isfile(custom_geojson_path):
+            raise ValueError("自定义 GeoJSON 不存在：%s" % custom_geojson_path)
+    if local_osm_path:
+        local_osm_path = os.path.abspath(os.path.expanduser(str(local_osm_path)))
+        if not os.path.isfile(local_osm_path):
+            raise ValueError("本地 OSM 文件不存在：%s" % local_osm_path)
+    if palette_path:
+        palette_path = os.path.abspath(os.path.expanduser(str(palette_path)))
+        if not os.path.isfile(palette_path):
+            raise ValueError("palette.json 不存在：%s" % palette_path)
+    if progress_preview_path:
+        progress_preview_path = os.path.abspath(os.path.expanduser(str(progress_preview_path)))
+        os.makedirs(os.path.dirname(progress_preview_path) or ".", exist_ok=True)
     try:
         import PIL
         del PIL
@@ -3355,12 +4159,21 @@ def generate_world(bbox, save_path, status_callback,
             globals()["ROOF_ON"] = bool(roof_on)
             globals()["PLATFORM"] = bool(platform_guard)
             globals()["ROAD_ON"] = bool(road_on)
+            globals()["BRIDGE_ON"] = bool(bridge_on)
+            globals()["METRO_ON"] = bool(metro_on)
             globals()["WATER_ON"] = bool(water_on)
             globals()["TREE_ON"] = bool(tree_on)
             globals()["PARKS_ON"] = bool(tree_on)
             globals()["ROOF_STYLE"] = str(roof_style)
-            if workers is not None:
-                globals()["WORKERS"] = max(1, int(workers))
+            selected_workers = max_workers if max_workers is not None else workers
+            if selected_workers is not None:
+                globals()["WORKERS"] = max(1, int(selected_workers))
+            globals()["MAX_WORKERS"] = max(1, int(globals()["WORKERS"]))
+            globals()["ENTITY_LIST"] = []
+            BLOCK_ENTITIES.clear()
+            if palette_path:
+                load_palette(palette_path)
+                _emit(emit, "[+] 自定义材质表：%s" % palette_path)
             if seed is not None:
                 globals()["SEED"] = int(seed)
 
@@ -3424,6 +4237,8 @@ def generate_world(bbox, save_path, status_callback,
             else:
                 globals()["SEA_LEVEL"] = sea_now
             build_surface(H)
+            if progress_preview_path:
+                _write_progress_preview(H, progress_preview_path, None, size=256)
             sea_cells = 0
             for z in range(width):
                 for x in range(width):
@@ -3434,6 +4249,17 @@ def generate_world(bbox, save_path, status_callback,
 
             # ---------- 2. OSM 建筑 ----------
             extras = {}
+            progress_last = [0.0]
+
+            def progress_preview(force=False):
+                if not progress_preview_path:
+                    return
+                now = time.time()
+                if not force and now - progress_last[0] < 1.0:
+                    return
+                progress_last[0] = now
+                _write_progress_preview(H, progress_preview_path, extras, size=256)
+
             footprint = 0
             building_count = 0
             osm_elements = 0
@@ -3441,19 +4267,38 @@ def generate_world(bbox, save_path, status_callback,
             water_cells = 0
             park_count = 0
             tree_count = 0
+            proj = None
+            traffic_stats = {"intersections": 0, "lights": 0, "rails": 0, "minecarts": 0}
             binfo = {"windows": 0, "roofs": 0, "floors": 0, "stairs": 0, "used": 0}
-            if use_osm and OSM_ENABLED:
-                cache_dir = os.path.abspath(cache_dir or parent)
-                os.makedirs(cache_dir, exist_ok=True)
-                _emit(emit, "[>] 获取 OSM 数据（建筑 / 道路 / 水系 / 公园）")
-                try:
-                    elements = fetch_osm((south, west, north, east), emit,
-                                         use_cache=use_cache, cache_dir=cache_dir,
-                                         osm_file=osm_file)
-                except OverpassError as exc:
-                    _emit(emit, "[!] %s" % exc)
-                    warnings.append(str(exc))
-                    elements = []
+            if local_osm_path or custom_geojson_path or (use_osm and OSM_ENABLED):
+                if local_osm_path:
+                    _emit(emit, "[>] 使用本地 OSM：%s" % local_osm_path)
+                    _emit(emit, "[i] 已跳过所有 Overpass 网络请求")
+                    try:
+                        elements = load_local_osm(local_osm_path, emit)
+                    except Exception as exc:
+                        raise ValueError("本地 OSM 解析失败：%s" % exc)
+                    _emit(emit, "[+] 本地 OSM 读取完成：%d 个元素" % len(elements))
+                elif custom_geojson_path:
+                    _emit(emit, "[>] 使用本地 GeoJSON：%s" % custom_geojson_path)
+                    _emit(emit, "[i] 已跳过所有 Overpass 网络请求")
+                    try:
+                        elements = load_custom_geojson(custom_geojson_path)
+                    except Exception as exc:
+                        raise ValueError("GeoJSON 解析失败：%s" % exc)
+                    _emit(emit, "[+] GeoJSON 读取完成：%d 个 way" % len(elements))
+                else:
+                    cache_dir = os.path.abspath(cache_dir or parent)
+                    os.makedirs(cache_dir, exist_ok=True)
+                    _emit(emit, "[>] 获取 OSM 数据（建筑 / 道路 / 水系 / 公园）")
+                    try:
+                        elements = fetch_osm((south, west, north, east), emit,
+                                             use_cache=use_cache, cache_dir=cache_dir,
+                                             osm_file=osm_file)
+                    except OverpassError as exc:
+                        _emit(emit, "[!] %s" % exc)
+                        warnings.append(str(exc))
+                        elements = []
                 osm_elements = len(elements)
                 if elements:
                     proj = Projector((south, west, north, east), size)
@@ -3513,13 +4358,19 @@ def generate_world(bbox, save_path, status_callback,
                     rnd_s = random.Random((SEED or 0) ^ 0xA11E)
                     apply_street_props(extras, H, roads, proj, occupied,
                                        road_keys, rnd_s, emit)
+                    traffic_stats = apply_traffic(extras, H, roads, proj, occupied,
+                                                  road_keys, rnd_s, emit)
                     poi_stats = apply_poi(extras, H, elements, proj, occupied,
                                           road_keys, rnd_s, emit)
                     if tree_on:
                         tree_count += street_trees(extras, H, roads, proj, occupied,
                                                    road_keys, rnd_s, emit)
-                    subway = parse_subways(elements)
-                    sub_cells, sub_st = build_subway(extras, H, subway, proj, emit)
+                    if metro_on:
+                        subway = parse_subways(elements)
+                        sub_cells, sub_st = build_subway(extras, H, subway, proj, emit)
+                    else:
+                        sub_cells, sub_st = set(), 0
+                        _emit(emit, "[i] 地铁已关闭（metro_on=False），跳过 subway 解析")
 
                     if tree_on:
                         rnd_v = random.Random((SEED or 0) ^ 0x5EED)
@@ -3534,6 +4385,24 @@ def generate_world(bbox, save_path, status_callback,
             else:
                 _emit(emit, "[i] 已关闭 OSM，生纯地形")
 
+            # ---------- 2.5 插件钩子：地形完成、写区块之前 ----------
+            plugin_mods = load_plugins(emit=emit)
+            plugin_results = []
+            for mod in plugin_mods:
+                try:
+                    ret = mod.generate(extras, H, proj)
+                    if isinstance(ret, dict):
+                        extras = ret
+                    plugin_results.append(getattr(mod, "__name__", "plugin"))
+                except Exception as exc:
+                    _emit(emit, "[!] 插件 %s 执行失败：%s" % (
+                        getattr(mod, "__name__", "plugin"), type(exc).__name__))
+                    warnings.append("插件执行失败：%s" % getattr(mod, "__name__", "plugin"))
+            if plugin_mods:
+                _emit(emit, "[+] 插件钩子执行完成：%d 个" % len(plugin_mods))
+
+            progress_preview(force=True)
+
             # ---------- 3. 写区块 ----------
             _emit(emit, "[>] 按区块切分数据")
             cols_by_chunk = {}
@@ -3546,6 +4415,12 @@ def generate_world(bbox, save_path, status_callback,
                     seg = extras.get((x, z))
                     if seg is not None:
                         extra_by_chunk.setdefault(ck, {})[((z & 15) << 4) | (x & 15)] = seg
+            entity_by_chunk = {}
+            for rec in ENTITY_LIST:
+                ex, ez = int(rec.get("x", 0)), int(rec.get("z", 0))
+                if not (0 <= ex < width and 0 <= ez < width):
+                    continue
+                entity_by_chunk.setdefault((ex >> 4, ez >> 4), []).append(rec)
             for (ex, ez), info in BLOCK_ENTITIES.items():
                 if not (0 <= ex < width and 0 <= ez < width):
                     continue
@@ -3577,31 +4452,48 @@ def generate_world(bbox, save_path, status_callback,
             written = 0
             total_chunks = max(1, len(cols_by_chunk))
             _emit(emit, "[>] 编码并写入 %d 个区块" % total_chunks)
-            jobs = [(cx, cz, cols, extra_by_chunk.get((cx, cz), {}),
-                     ent_by_chunk.get((cx, cz), []))
+            jobs = [{"cx": cx, "cz": cz, "cols": cols,
+                     "extras": extra_by_chunk.get((cx, cz), {}),
+                     "ents": ent_by_chunk.get((cx, cz), []),
+                     "entities": entity_by_chunk.get((cx, cz), [])}
                     for (cx, cz), cols in sorted(cols_by_chunk.items())]
-            if WORKERS > 1 and len(jobs) > 4:
-                _emit(emit, "[>] 并行编码 %d 个区块（%d 进程）" % (len(jobs), WORKERS))
-                for (cx, cz, payload) in build_chunks(jobs, WORKERS, emit):
-                    entries[chunk_index(cx, cz)] = (payload, now)
-                    written += 1
+            touched = set()
+            progress_step = max(1, total_chunks // 10)
+
+            def accept_chunk(result):
+                nonlocal written
+                cx, cz, payload = result
+                idx = chunk_index(cx, cz)
+                if idx in touched:
+                    return
+                entries[idx] = (payload, now)
+                touched.add(idx)
+                written += 1
+                if written == 1 or written % progress_step == 0 or written == total_chunks:
+                    _emit(emit, "[>] 区块 %d/%d 完成" % (written, total_chunks))
+                    progress_preview(force=True)
+
+            if incremental:
+                _emit(emit, "[>] 增量模式：新方块覆盖旧地形，箱子/床/熔炉坐标保护")
+            if MAX_WORKERS > 1 and len(jobs) > 2:
+                _emit(emit, "[>] 并行编码 %d 个区块（%d 进程）" % (len(jobs), MAX_WORKERS))
+                build_chunks(jobs, MAX_WORKERS, emit, on_result=accept_chunk,
+                             max_workers=MAX_WORKERS)
                 _emit(emit, "[>] 区块 %d/%d 完成" % (written, total_chunks))
             else:
-                for i, j in enumerate(jobs):
-                    cx, cz, payload = _chunk_job(j)
-                    entries[chunk_index(cx, cz)] = (payload, now)
-                    written += 1
-                    _emit(emit, "[>] 区块 %d/%d 完成（chunk %d,%d）" % (
-                        i + 1, total_chunks, cx, cz))
+                for j in jobs:
+                    accept_chunk(_chunk_job(j))
+            progress_preview(force=True)
             try:
-                nbytes = write_region(region_path, entries)
+                nbytes = write_region(region_path, entries, incremental=incremental,
+                                      merge_indices=touched)
             except SaveWriteError as exc:
                 _emit(emit, "[!] %s" % exc)
                 raise
             _emit(emit, "[+] region 写入完成：%d 个新区块，文件共 %d 个区块条目，%d 字节" % (
                 written, len(entries), nbytes))
-            if stale > written:
-                _emit(emit, "[i] 文件里原有 %d 个区块，本次只覆盖了 %d 个，其余保留" % (
+            if stale:
+                _emit(emit, "[i] 文件里原有 %d 个区块，本次写入 %d 个，其余保留" % (
                     stale, written))
 
             schem = None
@@ -3617,7 +4509,7 @@ def generate_world(bbox, save_path, status_callback,
                     _emit(emit, "[!] 投影导出失败：%s" % exc)
                     warnings.append("投影文件导出失败")
 
-            preview = render_preview(H, os.path.join(world_dir, "preview.png"), extras)
+            preview = render_height_preview(H, os.path.join(world_dir, "preview.png"), size=256)
             if preview:
                 _emit(emit, "[+] 俯视预览图：%s" % preview)
 
@@ -3647,7 +4539,9 @@ def generate_world(bbox, save_path, status_callback,
 
             # ---------- 6. 自检 ----------
             report = None
-            if run_verify:
+            if incremental:
+                _emit(emit, "[i] 增量模式：旧存档里可能有玩家建筑，跳过逐格自检")
+            elif run_verify:
                 _emit(emit, "[>] 开始自检（逐列回读 region 文件）")
                 report = verify_world(world_dir, H, extras, emit)
                 if not report["ok"]:
@@ -3692,6 +4586,14 @@ def generate_world(bbox, save_path, status_callback,
                 "zip_bytes": zip_info["zip_bytes"] if zip_info else 0,
                 "spawn": (sx, sy, sz),
                 "heightmap": heightmap_path,
+                "incremental": bool(incremental),
+                "custom_geojson": custom_geojson_path,
+                "local_osm": local_osm_path,
+                "palette": palette_path,
+                "traffic": traffic_stats,
+                "plugins": plugin_results,
+                "workers": MAX_WORKERS,
+                "progress_preview": progress_preview_path,
                 "verify": report,
                 "elapsed": elapsed,
                 "warnings": warnings,
@@ -3703,4 +4605,7 @@ def generate_world(bbox, save_path, status_callback,
 __all__ = ["generate_world", "verify_world", "export_zip", "read_dem",
            "Projector", "mercator", "make_demo_heightmap", "parse_buildings",
            "parse_roads", "parse_water", "parse_parks", "apply_roads",
-           "apply_water", "apply_parks", "build_structure", "fetch_osm", "BLOCKS"]
+           "apply_water", "apply_parks", "build_structure", "fetch_osm",
+           "load_custom_geojson", "load_local_osm", "load_palette",
+           "load_plugins", "apply_traffic", "render_height_preview",
+           "write_region", "build_chunks", "BLOCKS"]
