@@ -6,6 +6,7 @@
 
 *Real-world OpenStreetMap + DEM → vanilla Minecraft Java world. No WorldEdit. No server plugins. One Python core.*
 
+[![Version](https://img.shields.io/badge/version-v2.1.0-22e6ff?style=flat-square)](#)
 [![Status](https://img.shields.io/badge/status-active-2ee6c5?style=flat-square)](#)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Minecraft](https://img.shields.io/badge/Minecraft-Java%201.20.4-62B47A?style=flat-square)](https://www.minecraft.net/)
@@ -94,6 +95,18 @@
 - **内存阈值降载**：`psutil` 读取当前进程 RSS，超过 `STREAM_MEMORY_LIMIT_MB`（默认 2048 MB）时输出 `[!] 内存达到阈值，已执行流式降载`，并触发 `gc.collect()`；`extras` / `ground` 的 `ChunkSpool` 分片同时按 Region 执行 `purge_region()`。
 - **增量模式兼容**：`incremental=True` 下每个 Region 合并时仍读取旧 `.mca` 并保留旧非空气方块，玩家基地不会被流式写入覆盖。
 - **超大地图回归**：64 / 544 / 1024 / 2048 格、纯地形与 OSM 插件链路、`workers=2`、流式 `.schem` 均已通过；2048 格纯地形生成 16,384 区块、16 个 Region，约 100 秒。
+
+### 插件市场使用说明
+
+1. 启动桌面版，切到左侧「插件市场」；顶部状态会显示当前读取的是 `云端索引` 还是 `本地缓存`。
+2. 点击底部的 `🔄 刷新索引` 会重新请求远端 `plugins.json`；网络异常时不会弹错误框，而是自动读取本地 `plugins.json` 或 EXE 内置索引。
+3. 未安装插件显示「下载」；已安装插件显示「启用」开关，开关会实时写入 `config.json` 的 `enabled_plugins`，下一次生成立即生效。
+4. 首次运行单文件 EXE 时，内置的 `plugins/` 会释放到 exe 同级目录，官方插件即使完全断网也会显示为已安装，可直接启用。
+5. 需要手动安装第三方插件时，点击「插件目录」把 `.py` 放进去，再点「🔄 刷新索引」即可热加载，无需重启。
+
+![插件市场界面示意图](docs/ui-plugin-market.png)
+
+> 上图为 v2.1.0 插件市场界面示意图，实际布局以运行版为准。
 
 ### 界面
 
