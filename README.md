@@ -6,7 +6,7 @@
 
 *Real-world OpenStreetMap + DEM → vanilla Minecraft Java world. No WorldEdit. No server plugins. One Python core.*
 
-[![Version](https://img.shields.io/badge/version-v2.1.0-22e6ff?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-v2.1.3-22e6ff?style=flat-square)](#)
 [![Status](https://img.shields.io/badge/status-active-2ee6c5?style=flat-square)](#)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Minecraft](https://img.shields.io/badge/Minecraft-Java%201.20.4-62B47A?style=flat-square)](https://www.minecraft.net/)
@@ -96,17 +96,29 @@
 - **增量模式兼容**：`incremental=True` 下每个 Region 合并时仍读取旧 `.mca` 并保留旧非空气方块，玩家基地不会被流式写入覆盖。
 - **超大地图回归**：64 / 544 / 1024 / 2048 格、纯地形与 OSM 插件链路、`workers=2`、流式 `.schem` 均已通过；2048 格纯地形生成 16,384 区块、16 个 Region，约 100 秒。
 
+### v2.1.3 · PLUGIN CONFIG：参数化、队列控制与崩溃防护
+
+- **插件参数化**：`PluginManager` 读取 `plugins/config.json` 的 `schema` + `values`；插件市场卡片出现 `⚙️ 设置`，按 `PLUGIN_CONFIG` 动态生成输入框、下拉框和开关，保存后立即写回 `config.json`。
+- **参数直达生成器**：GUI 把 `plugin_settings` 传入 `core.generate_world()`，`PluginManager` 在生命周期回调前注入 `PluginAPI.settings`，插件用 `api.setting("key", default)` 读取；任务队列里的每条任务可携带独立参数。
+- **智能路径**：存档路径旁新增 `自动定位`，Windows 填 `%APPDATA%\.minecraft\saves`，macOS 填 `~/Library/Application Support/minecraft/saves`，Linux 填 `~/.minecraft/saves`；底部 `📂 打开存档目录` 一键打开当前世界。
+- **快捷键**：`F5` 开始生成队列，`Esc` 清空日志，`Ctrl+O` 打开当前存档目录。
+- **彩色日志与过滤**：`[+]` 绿色、`[!]` 黄色、`[X]` / `Traceback` 红色；右上角日志过滤支持 `全部 / 成功 / 警告 / 错误`，过滤只影响显示，不丢原始记录。
+- **全局异常拦截**：主线程 `sys.excepthook`、子线程 `threading.excepthook` 和 Tk 回调异常统一写入 `crash_log.txt`，并弹出红色错误框；不再静默卡死。
+- **队列暂停 / 跳过**：运行中的任务卡片出现 `⏹️ 跳过`，通过 `core.GenerationCancelled` 在安全节点协作式中断，已写出的 Region 不会回滚；底部 `⏸️ 暂停队列` 在当前任务结束后挂起，再次点击恢复。
+- **收尾统计**：队列结束显示成功 / 失败 / 跳过数量；跳过不会被误计为失败。
+
 ### 插件市场使用说明
 
 1. 启动桌面版，切到左侧「插件市场」；顶部状态会显示当前读取的是 `云端索引` 还是 `本地缓存`。
 2. 点击底部的 `🔄 刷新索引` 会重新请求远端 `plugins.json`；网络异常时不会弹错误框，而是自动读取本地 `plugins.json` 或 EXE 内置索引。
 3. 未安装插件显示「下载」；已安装插件显示「启用」开关，开关会实时写入 `config.json` 的 `enabled_plugins`，下一次生成立即生效。
-4. 首次运行单文件 EXE 时，内置的 `plugins/` 会释放到 exe 同级目录，官方插件即使完全断网也会显示为已安装，可直接启用。
-5. 需要手动安装第三方插件时，点击「插件目录」把 `.py` 放进去，再点「🔄 刷新索引」即可热加载，无需重启。
+4. 已声明参数的插件会额外显示 `⚙️ 设置`；点击后按插件 schema 动态生成表单，保存写入 `plugins/config.json`，下一次生成通过 `plugin_settings` 注入插件。
+5. 首次运行单文件 EXE 时，内置的 `plugins/`（含 `config.json`）会释放到 exe 同级目录，官方插件即使完全断网也会显示为已安装，可直接启用。
+6. 需要手动安装第三方插件时，点击「插件目录」把 `.py` 放进去，再点「🔄 刷新索引」即可热加载，无需重启。
 
 ![插件市场界面示意图](docs/ui-plugin-market.png)
 
-> 上图为 v2.1.0 插件市场界面示意图，实际布局以运行版为准。
+> 上图为插件市场基础布局示意（v2.1.0 截图）；v2.1.3 在已安装卡片上增加了 `⚙️ 设置` 按钮，实际布局以运行版为准。
 
 ### 界面
 
