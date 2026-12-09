@@ -6141,4 +6141,5 @@ __all__ = ["generate_world", "verify_world", "export_zip", "read_dem",
            "write_region", "build_chunks", "BLOCKS",
            "detect_proxy_candidates", "clear_osm_cache",
            "fetch_satellite_image", "backup_region", "list_backups",
-           "restore_backup"]
+           "restore_backup", "export_to_structure_nbt", "export_to_obj",
+           "export_to_sponge_schem", "export_to_schematic"]
