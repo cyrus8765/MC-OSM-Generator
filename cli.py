@@ -22,6 +22,15 @@ import core
 BUILD_RE = re.compile(r"生成建筑\s*(\d+)\s*/\s*(\d+)")
 
 
+def _configure_stdio():
+    """Windows 控制台默认可能是 cp1252，中文 help/日志会直接抛 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def parse_bbox(text):
     parts = [p for p in re.split(r"[,\s]+", str(text).strip()) if p]
     if len(parts) != 4:
@@ -72,6 +81,7 @@ def human_size(n):
 
 
 def main(argv=None):
+    _configure_stdio()
     ap = argparse.ArgumentParser(
         prog="cli.py", description="现实世界 → Minecraft 存档（无界面版）")
     ap.add_argument("--bbox", required=True,
