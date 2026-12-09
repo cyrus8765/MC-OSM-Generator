@@ -1,16 +1,94 @@
-# core.py 插件目录
+# MC-OSM-Generator 插件目录
 
-把任意 `.py` 放进这里，`generate_world()` 会在地形 / OSM 结构完成、写区块之前调用：
+这里放 `.py` 插件。PluginManager 会在软件启动、点击“刷新索引”以及下载新插件后
+自动扫描本目录；新增或覆盖文件后无需重启软件。
+
+## 生命周期
+
+插件通过 `PLUGIN_STAGES` 声明自己要监听的阶段，`run(api)` 会被调用：
+
+| 阶段 | 时机 | 可写方块 |
+| --- | --- | --- |
+| `before_terrain` | 读高度图之前 | 否，`api.H` / `api.extras` 为 None |
+| `after_terrain` | 高度图完成、建筑之前 | 否，还没有 `api.extras` |
+| `after_buildings` | 建筑与道路完成 | 是，最常用 |
+| `before_write` | 全部地形/装饰完成、写 `.mca` 之前 | 是 |
+| `after_write` | 区域文件写完之后 | 否，主要用于读档/分析 |
+
+## 最小插件
 
 ```python
-def generate(extras, H, proj):
-    # extras: {(world_x, world_z): [(y0, y1, block_id), ...]}
-    # H:      H[world_z][world_x] 地表高度
-    # proj:   Projector(lon, lat) -> (x, z)，纯地形时为 None
-    extras[(0, 0)] = list(extras.get((0, 0), [])) + [(H[0][0] + 1, H[0][0] + 1, 5)]
-    return extras
+PLUGIN_ID = "my_plugin"
+PLUGIN_NAME = "我的插件"
+PLUGIN_AUTHOR = "你的名字"
+PLUGIN_VERSION = "1.0.0"
+PLUGIN_DESCRIPTION = "一句话说明"
+PLUGIN_API_VERSION = "1.0"
+PLUGIN_STAGES = ("after_buildings",)
+
+def run(api):
+    if api.stage != "after_buildings":
+        return
+    api.add_block(0, api.height(0, 0) + 1, 0, "minecraft:sea_lantern")
 ```
 
-- 文件名不要以 `_` 开头；
-- `generate` 可以为 `None`（原地修改 `extras`），也可以返回新的 `extras` 字典；
-- 插件异常只写入日志和 `warnings`，不会中断主生成。
+也支持类写法：
+
+```python
+class MyPlugin:
+    def on_load(self, api):
+        api.log("loaded")
+
+    def on_unload(self, api):
+        pass
+
+    def run(self, api):
+        pass
+
+PLUGIN = MyPlugin()
+```
+
+## API 上下文（节选）
+
+- `api.bbox` / `api.size` / `api.width` / `api.seed`
+- `api.H[z][x]`：高度图；`api.height(x, z)` 安全读取
+- `api.extras`：方块列字典或流式 `ChunkSpool`
+- `api.proj(lon, lat)`：经纬度投影
+- `api.roads`：`[{kind, name, width, line:[(x,z), ...]}]`
+- `api.road_cells`：道路格集合
+- `api.buildings`：`[{index, name, type, levels, height, base, roof_y, center, ring, ...}]`
+- `api.block_entities`：方块实体表，放箱子后由主程序写入
+- `api.world_dir` / `api.stage` / `api.meta`
+
+## API 方法
+
+```python
+api.block_id("minecraft:sea_lantern")
+api.block_name(bid)
+api.height(x, z)
+api.in_bounds(x, z)
+api.add_block(x, y, z, block, replace=False)
+api.add_column(x, z, y0, y1, block, replace=False)
+api.add_chest(x, y, z, items=None, loot_table="minecraft:chests/simple_dungeon")
+api.add_beacon(x, y, z)
+api.log("消息", level="info")  # level: info / warn / error
+```
+
+`api.add_block` 同时支持普通 dict 和流式 `ChunkSpool`，插件不需要判断当前是哪一种
+后端。插件抛出的异常会被 `try-except` 捕获，只在日志里打印红色 `[x]`，不会中断
+主生成流程。
+
+## 旧版兼容
+
+旧插件的模块级 `generate(extras, H, proj)` 仍然支持，会在
+`after_buildings` / `before_write` 阶段被调用。新插件请优先使用 `run(api)`。
+
+## 官方示例
+
+- `star_mapper.py`：经纬度星空
+- `parkour_generator.py`：街道粘液块跑酷
+- `battle_royale.py`：楼顶信标与战利品箱
+- `plugin_template.py`：第三方模板（不会被自动加载）
+
+插件市场索引在项目根目录 `plugins.json`，云端仓库：
+<https://github.com/cyrus8765/MC-OSM-Plugins>
