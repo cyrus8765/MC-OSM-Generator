@@ -1972,6 +1972,11 @@ class App(ctk.CTk):
                 "没有下载地址",
                 "这个插件索引没有 download_url。\n请把 .py 手动放进：\n%s" % PLUGIN_DIR)
             return
+        parsed_url = urllib.parse.urlparse(url)
+        if parsed_url.scheme not in ("http", "https"):
+            messagebox.showerror("下载地址不安全",
+                                 "插件下载地址必须是 http/https：\n%s" % url[:300])
+            return
         self.plugin_downloading.add(key)
         self._append_log("[>] 下载插件 %s…\n" % (entry.get("name") or key))
         self._refresh_market_cards()
