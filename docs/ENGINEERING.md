@@ -85,7 +85,7 @@
 
 ## 7. 性能建议
 
-- 默认 `map_size=128`；384 以上自动流式，512 以上多 Region。
+- 默认 `map_size=128`；384 以上自动流式，大于 512 多 Region。
 - `streaming=True` 是**内存策略**，不是加速开关：它用临时磁盘换峰值内存，HDD 上可能更慢；2048 在 `map_size > 512` 时会被强制开启，`--no-stream` 不能关闭。
 - `workers` 按物理核心数设置，默认 1；超过核心数只会增加 IPC 和内存，流式 + 高 `workers` 还会抬高峰值内存。
 - 大地图优先本地 OSM / PBF，草稿阶段可关自检，避免同时导出 `.obj`；流式临时目录建议放 SSD（API 的 `stream_cache_dir`）。
