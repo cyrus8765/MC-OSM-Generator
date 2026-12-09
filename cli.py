@@ -97,16 +97,16 @@ def main(argv=None):
     ap.add_argument("--schem", action="store_true", help="额外导出 export.schem 投影")
     ap.add_argument("--zip", action="store_true", help="额外打包 <name>.zip")
     ap.add_argument("--workers", type=int, default=1,
-                    help="多进程编码数量，iOS 上请保持 1")
+                    help="多进程编码数量，默认 1；建议不超过物理核心数，iOS 上保持 1")
     ap.add_argument("--osm-json", default="", help="离线 OSM JSON（不联网时用）")
     ap.add_argument("--heightmap", default="", help="灰度高程图 / GeoTIFF 路径")
     ap.add_argument("--no-verify", action="store_true", help="跳过逐格自检（更快）")
     ap.add_argument("--no-datapack", action="store_true", help="不生成 DataPack")
     ap.add_argument("--no-create", action="store_true", help="不生成 Create 静态工厂")
     ap.add_argument("--stream", dest="streaming", action="store_true",
-                    help="强制流式写盘（大图推荐）")
+                    help="强制流式写盘（大图默认自动开启）")
     ap.add_argument("--no-stream", dest="streaming", action="store_false",
-                    help="关闭流式写盘（仅建议 <=512 小图）")
+                    help="关闭流式写盘（仅 <=512 小图可关闭；>512 强制流式）")
     ap.set_defaults(streaming=None)
     ap.add_argument("--quiet", action="store_true", help="只输出最终 JSON")
     ap.add_argument("--plugins", default="",
