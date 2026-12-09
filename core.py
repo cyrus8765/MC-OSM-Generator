@@ -25,14 +25,19 @@ import json
 import math
 import os
 import random
+import shutil
+import socket
 import struct
 import tempfile
 import threading
+import urllib.parse
+import urllib.request
 import time
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+from contextlib import contextmanager
 from io import BytesIO
 
 try:
@@ -129,6 +134,9 @@ BEACH_BAND = 2
 VEG_CHANCE = 0.10
 SNOW_LINE = 92
 ROCK_LINE = 82
+BIOME_ON = True
+REGION_LAT = 0.0
+ELEV_M = []
 EDGE_STYLE = "ring"
 EDGE_RING_W = 15
 EDGE_RING_H = 30
@@ -235,18 +243,61 @@ def apply_zones(zones, proj):
                     ZONE.setdefault((x, z), key)
 
 
+def elevation_at(x, z, fallback=0.0):
+    """取该列的真实海拔（DEM）或退化海拔；越界返回 fallback。"""
+    try:
+        return float(ELEV_M[z][x])
+    except Exception:
+        return float(fallback)
+
+
+def climate_at(x, z, h):
+    """返回 (是否寒带, 是否热带, 是否高海拔, 真实海拔)。"""
+    elev = elevation_at(x, z, (h - SEA_LEVEL) * 8.0 if SEA_LEVEL else h)
+    lat = abs(float(REGION_LAT or 0.0))
+    high = elev > 1500.0
+    cold = high or lat >= 55.0 or h >= SNOW_LINE
+    tropical = (not high) and lat < 23.5 and elev < 1200.0 and h < SNOW_LINE
+    return cold, tropical, high, elev
+
+
+def biome_tree_kind(x, z, rnd=None):
+    """按区块群系给树型：寒带云杉、热带丛林、温带橡树/白桦混交。"""
+    b = BIOME.get((x >> 4, z >> 4), "")
+    if "snow" in b:
+        return "spruce"
+    if "jungle" in b:
+        return "jungle"
+    if "birch" in b:
+        return "birch"
+    if abs(float(REGION_LAT or 0.0)) < 23.5:
+        return "jungle"
+    if rnd is not None and rnd.random() < 0.28:
+        return "birch"
+    return "oak"
+
+
 def build_surface(H):
-    """按高度 + 生态分区给每列定材质，顺便算出每个区块的主生物群系。"""
+    """按真实纬度 + DEM 海拔 + 高度 + 生态分区决定地表与区块群系。"""
     SURF.clear()
     BIOME.clear()
     for z in range(MAP_W):
         for x in range(MAP_W):
             h = H[z][x]
             zone = ZONE.get((x, z))
+            cold, tropical, high, elev = climate_at(x, z, h)
             if SEA_ON and h <= SEA_LEVEL + BEACH_BAND:
                 SURF[(x, z)] = (BID_SAND, BID_SAND)
             elif zone == "sand":
                 SURF[(x, z)] = (BID_SAND, BID_SAND)
+            elif BIOME_ON and cold:
+                if high and elev > 2200.0:
+                    SURF[(x, z)] = (BID_PACKED_ICE, BID_SNOW)
+                else:
+                    SURF[(x, z)] = (BID_SNOW, BID_DIRT)
+            elif BIOME_ON and tropical:
+                red = ((x * 73856093) ^ (z * 19349663)) % 7 < 2
+                SURF[(x, z)] = ((BID_RED_SAND if red else BID_SAND), BID_SAND)
             elif h >= SNOW_LINE:
                 SURF[(x, z)] = (BID_SNOW, BID_DIRT)
             elif h >= ROCK_LINE:
@@ -255,9 +306,11 @@ def build_surface(H):
                 SURF[(x, z)] = (BID_DIRT, BID_DIRT)
             else:
                 SURF[(x, z)] = (BID_GRASS, BID_DIRT)
+
     for cz in range(0, MAP_W, 16):
         for cx in range(0, MAP_W, 16):
             water = sand = snow = grass = forest = farm = 0
+            cold_chunk = tropical_chunk = 0
             for lz in range(16):
                 for lx in range(16):
                     x = cx + lx
@@ -270,9 +323,12 @@ def build_surface(H):
                         continue
                     top = SURF[(x, z)][0]
                     zone = ZONE.get((x, z))
-                    if top == BID_SAND:
+                    cold, tropical, _high, _elev = climate_at(x, z, h)
+                    cold_chunk += 1 if cold else 0
+                    tropical_chunk += 1 if tropical else 0
+                    if top in (BID_SAND, BID_RED_SAND):
                         sand += 1
-                    elif top == BID_SNOW:
+                    elif top in (BID_SNOW, BID_PACKED_ICE):
                         snow += 1
                     else:
                         grass += 1
@@ -285,12 +341,19 @@ def build_surface(H):
                 name = "minecraft:plains"
             elif water * 100 >= total * 55:
                 name = "minecraft:ocean"
+            elif BIOME_ON and cold_chunk * 100 >= total * 45:
+                if forest * 100 >= total * 35:
+                    name = "minecraft:snowy_taiga"
+                else:
+                    name = "minecraft:snowy_plains"
+            elif BIOME_ON and tropical_chunk * 100 >= total * 45:
+                name = "minecraft:desert" if sand * 100 >= total * 40 else "minecraft:jungle"
             elif sand * 100 >= total * 45:
                 name = "minecraft:beach"
             elif snow * 100 >= total * 45:
                 name = "minecraft:snowy_plains"
             elif forest * 100 >= total * 40:
-                name = "minecraft:forest"
+                name = "minecraft:birch_forest" if ((cx + cz) // 16) % 3 == 0 else "minecraft:forest"
             elif farm * 100 >= total * 35:
                 name = "minecraft:plains"
             elif grass * 100 >= total * 60:
@@ -298,7 +361,6 @@ def build_surface(H):
             else:
                 name = "minecraft:meadow"
             BIOME[(cx >> 4, cz >> 4)] = name
-
 
 def apply_edge(H):
     """
@@ -402,10 +464,12 @@ def render_preview(H, path, extras=None, size=512):
                 px[pxx, py] = (int(30 + 40 * t), int(70 + 60 * t), int(140 + 60 * t))
                 continue
             shade = int(120 + 110 * (h - hmin) / float(span))
-            if top == BID_SAND:
-                base = (200, 190, 140)
+            if top in (BID_SAND, BID_RED_SAND):
+                base = (200, 190, 140) if top == BID_SAND else (186, 112, 68)
             elif top == BID_SNOW:
                 base = (238, 244, 250)
+            elif top == BID_PACKED_ICE:
+                base = (174, 220, 240)
             elif top == BID_BODY:
                 base = (130, 130, 130)
             else:
@@ -682,7 +746,8 @@ _SNAPSHOT_NAMES = ("WORKERS", "MAX_WORKERS", "BLOCK_M", "FALL_CELLS",
                    "ROAD_WIDTH_MAIN", "ROAD_WIDTH_WALK", "RIVER_WIDTH", "GABLE_TYPES",
                    "ROOF_GABLE_MAX_HEIGHT", "DECOR_ON", "TALL_ROOF_HEIGHT",
                    "SEA_LEVEL", "BEACH_BAND", "VEG_CHANCE", "EDGE_STYLE",
-                   "EDGE_RING_W", "EDGE_RING_H", "EDGE_OCEAN", "EDGE_OCEAN_W")
+                   "EDGE_RING_W", "EDGE_RING_H", "EDGE_OCEAN", "EDGE_OCEAN_W",
+                   "BIOME_ON", "REGION_LAT", "ELEV_M")
 
 
 def _emit(cb, msg):
@@ -728,12 +793,16 @@ LAMP_BLOCK = "minecraft:sea_lantern"
 STAIR_STONE_BLOCK = "minecraft:stone_brick_stairs"
 
 SAND_BLOCK = "minecraft:sand"
+RED_SAND_BLOCK = "minecraft:red_sand"
 SNOW_BLOCK = "minecraft:snow_block"
+PACKED_ICE_BLOCK = "minecraft:packed_ice"
 SHORT_GRASS = "minecraft:short_grass"
 POPPY = "minecraft:poppy"
 DANDELION = "minecraft:dandelion"
 SPRUCE_LOG = "minecraft:spruce_log"
 SPRUCE_LEAF = "minecraft:spruce_leaves"
+JUNGLE_LOG = "minecraft:jungle_log"
+JUNGLE_LEAF = "minecraft:jungle_leaves"
 BIRCH_LOG = "minecraft:birch_log"
 BIRCH_LEAF = "minecraft:birch_leaves"
 WALL_SANDSTONE = "minecraft:smooth_sandstone"
@@ -758,6 +827,8 @@ LANTERN_BLOCK = "minecraft:lantern"
 COBBLE_WALL_BLOCK = "minecraft:cobblestone_wall"
 BEACON_BLOCK = "minecraft:beacon"
 LAMP_RED_BLOCK = "minecraft:redstone_lamp"
+END_ROD_BLOCK = "minecraft:end_rod"
+TORCH_BLOCK = "minecraft:torch"
 BARS_BLOCK = "minecraft:iron_bars"
 BLACK_CONCRETE_BLOCK = "minecraft:black_concrete"
 BED_BLOCK = "minecraft:red_bed"
@@ -901,6 +972,15 @@ BID_SIGN = {}
 for _sf, _srot in (("south", "0"), ("west", "4"), ("north", "8"), ("east", "12")):
     BID_SIGN[_sf] = _add_block("minecraft:oak_sign",
                                {"rotation": _srot, "waterlogged": "false"})
+
+# ---- 气候 / 夜间照明（后追加，保持旧 id 不变）----
+BID_RED_SAND = _add_block(RED_SAND_BLOCK)
+BID_PACKED_ICE = _add_block(PACKED_ICE_BLOCK)
+BID_JUNGLE_LOG = _add_block(JUNGLE_LOG, {"axis": "y"})
+BID_JUNGLE_LEAF = _add_block(JUNGLE_LEAF, {"persistent": "true"})
+BID_TORCH = _add_block(TORCH_BLOCK)
+BID_END_ROD = _add_block(END_ROD_BLOCK, {"facing": "up"})
+
 
 def pal_entry(bid):
     """把方块 id 变成 block_states 调色板里的一项，带 Properties 才算完整。"""
@@ -1246,12 +1326,376 @@ def _parse_osm_xml(path, emit=None):
     return elements
 
 
+
+# ============================================================================
+# OSM PBF（.osm.pbf）纯 Python 解析
+# ============================================================================
+# PBF 是 protobuf 的 FileBlock 序列，不依赖 osmium / pyrosm。这样 Windows
+# 用户不需要编译 C++ 扩展，也能直接吃 Geofabrik 下载的 .osm.pbf。
+# 只解析 node / way / relation 三类几何数据；changeset 等元数据跳过。
+
+def _pb_varint(data, pos):
+    """读取一个 protobuf varint，返回 (无符号值, 新位置)。"""
+    value = 0
+    shift = 0
+    n = len(data)
+    while pos < n:
+        b = data[pos]
+        pos += 1
+        value |= (b & 0x7f) << shift
+        if not (b & 0x80):
+            break
+        shift += 7
+        if shift > 70:
+            raise ValueError("protobuf varint 过长")
+    return value, pos
+
+
+def _pb_fields(data):
+    """逐个产出 (field_number, wire_type, value)。
+
+    wire 0 -> int；wire 2 -> bytes；wire 5 -> 4 字节；wire 1 -> 8 字节。
+    对未知 wire 直接停止，避免损坏文件把解析器拖入死循环。
+    """
+    pos = 0
+    n = len(data)
+    while pos < n:
+        key, pos = _pb_varint(data, pos)
+        field = key >> 3
+        wire = key & 7
+        if field <= 0:
+            break
+        if wire == 0:
+            value, pos = _pb_varint(data, pos)
+        elif wire == 2:
+            length, pos = _pb_varint(data, pos)
+            if length < 0 or pos + length > n:
+                break
+            value = data[pos:pos + length]
+            pos += length
+        elif wire == 5:
+            if pos + 4 > n:
+                break
+            value = data[pos:pos + 4]
+            pos += 4
+        elif wire == 1:
+            if pos + 8 > n:
+                break
+            value = data[pos:pos + 8]
+            pos += 8
+        else:
+            break
+        yield field, wire, value
+
+
+def _pb_packed(data):
+    """解 packed varint（字段值本身就是一串 varint，不是嵌套 message）。"""
+    out = []
+    pos = 0
+    while pos < len(data):
+        v, pos = _pb_varint(data, pos)
+        out.append(v)
+    return out
+
+
+def _pb_ints(data):
+    """读取 repeated varint 字段，兼容 packed 与逐项写入两种编码。"""
+    out = []
+    for _field, wire, value in _pb_fields(data):
+        if wire == 0:
+            out.append(value)
+        elif wire == 2:
+            out.extend(_pb_packed(value))
+    return out
+
+
+def _pb_zigzag(value):
+    return (value >> 1) ^ -(value & 1)
+
+
+def _pb_int64(value):
+    """int64 的 varint 是二进制补码，不是 zigzag。"""
+    return value - (1 << 64) if value >= (1 << 63) else value
+
+
+def _pb_stringtable(data):
+    strings = []
+    for field, wire, value in _pb_fields(data):
+        if field == 1 and wire == 2:
+            strings.append(value.decode("utf-8", "replace"))
+    return strings
+
+
+def _pbf_tags(fields, strings):
+    keys = []
+    vals = []
+    for field, wire, value in fields:
+        if field == 2:
+            if wire == 0:
+                keys.append(value)
+            elif wire == 2:
+                keys.extend(_pb_packed(value))
+        elif field == 3:
+            if wire == 0:
+                vals.append(value)
+            elif wire == 2:
+                vals.extend(_pb_packed(value))
+    tags = {}
+    for i, key in enumerate(keys):
+        if i >= len(vals):
+            break
+        if 0 <= key < len(strings) and 0 <= vals[i] < len(strings):
+            k = strings[key]
+            if k:
+                tags[k] = strings[vals[i]]
+    return tags
+
+
+def _pbf_node(data, strings, granularity, lat_offset, lon_offset):
+    fields = list(_pb_fields(data))
+    node_id = 0
+    lat_raw = 0
+    lon_raw = 0
+    for field, wire, value in fields:
+        if field == 1 and wire == 0:
+            node_id = _pb_zigzag(value)
+        elif field == 8 and wire == 0:
+            lat_raw = _pb_zigzag(value)
+        elif field == 9 and wire == 0:
+            lon_raw = _pb_zigzag(value)
+    lat = (lat_offset + granularity * lat_raw) * 1e-9
+    lon = (lon_offset + granularity * lon_raw) * 1e-9
+    return {"type": "node", "id": node_id, "lat": lat, "lon": lon,
+            "tags": _pbf_tags(fields, strings)}
+
+
+def _pbf_dense(data, strings, granularity, lat_offset, lon_offset):
+    fields = list(_pb_fields(data))
+    ids, lats, lons, keys_vals = [], [], [], []
+    for field, wire, value in fields:
+        if field == 1:
+            if wire == 0:
+                ids.append(value)
+            elif wire == 2:
+                ids.extend(_pb_packed(value))
+        elif field == 8:
+            if wire == 0:
+                lats.append(value)
+            elif wire == 2:
+                lats.extend(_pb_packed(value))
+        elif field == 9:
+            if wire == 0:
+                lons.append(value)
+            elif wire == 2:
+                lons.extend(_pb_packed(value))
+        elif field == 10:
+            if wire == 0:
+                keys_vals.append(value)
+            elif wire == 2:
+                keys_vals.extend(_pb_packed(value))
+    nodes = []
+    cur_id = 0
+    cur_lat = 0
+    cur_lon = 0
+    kv_pos = 0
+    count = max(len(ids), len(lats), len(lons))
+    for i in range(count):
+        if i < len(ids):
+            cur_id += _pb_zigzag(ids[i])
+        if i < len(lats):
+            cur_lat += _pb_zigzag(lats[i])
+        if i < len(lons):
+            cur_lon += _pb_zigzag(lons[i])
+        tags = {}
+        while kv_pos < len(keys_vals):
+            key = keys_vals[kv_pos]
+            kv_pos += 1
+            if key == 0:
+                break
+            if kv_pos >= len(keys_vals):
+                break
+            val = keys_vals[kv_pos]
+            kv_pos += 1
+            if 0 <= key < len(strings) and 0 <= val < len(strings):
+                tags[strings[key]] = strings[val]
+        nodes.append({
+            "type": "node", "id": cur_id,
+            "lat": (lat_offset + granularity * cur_lat) * 1e-9,
+            "lon": (lon_offset + granularity * cur_lon) * 1e-9,
+            "tags": tags,
+        })
+    return nodes
+
+
+def _pbf_way(data, strings):
+    fields = list(_pb_fields(data))
+    way_id = 0
+    refs_raw = []
+    for field, wire, value in fields:
+        if field == 1 and wire == 0:
+            way_id = _pb_int64(value)
+        elif field == 8:
+            if wire == 0:
+                refs_raw.append(value)
+            elif wire == 2:
+                refs_raw.extend(_pb_packed(value))
+    refs = []
+    cur = 0
+    for raw in refs_raw:
+        cur += _pb_zigzag(raw)
+        refs.append(cur)
+    return {"type": "way", "id": way_id, "tags": _pbf_tags(fields, strings),
+            "refs": refs}
+
+
+def _pbf_relation(data, strings):
+    fields = list(_pb_fields(data))
+    rel_id = 0
+    roles_sid = []
+    memids = []
+    types = []
+    for field, wire, value in fields:
+        if field == 1 and wire == 0:
+            rel_id = _pb_int64(value)
+        elif field == 8:
+            if wire == 0:
+                roles_sid.append(value)
+            elif wire == 2:
+                roles_sid.extend(_pb_packed(value))
+        elif field == 9:
+            if wire == 0:
+                memids.append(value)
+            elif wire == 2:
+                memids.extend(_pb_packed(value))
+        elif field == 10:
+            if wire == 0:
+                types.append(value)
+            elif wire == 2:
+                types.extend(_pb_packed(value))
+    members = []
+    cur = 0
+    for i, raw in enumerate(memids):
+        cur += _pb_zigzag(raw)
+        kind = types[i] if i < len(types) else 0
+        role_idx = roles_sid[i] if i < len(roles_sid) else 0
+        role = strings[role_idx] if 0 <= role_idx < len(strings) else ""
+        members.append({"type": ("node", "way", "relation")[kind]
+                        if 0 <= kind <= 2 else "unknown",
+                        "ref": cur, "role": role})
+    return {"type": "relation", "id": rel_id,
+            "tags": _pbf_tags(fields, strings), "members": members}
+
+
+def _parse_osm_pbf(path, emit=None):
+    """读取 OSM PBF 并还原成与 Overpass JSON 相同的元素列表。"""
+    nodes = {}
+    ways = {}
+    relations = []
+    blocks = 0
+    with open(path, "rb") as fp:
+        while True:
+            head = fp.read(4)
+            if not head:
+                break
+            if len(head) != 4:
+                break
+            header_size = struct.unpack(">I", head)[0]
+            if header_size <= 0 or header_size > 64 * 1024:
+                raise ValueError("PBF BlobHeader 长度异常：%d" % header_size)
+            header = fp.read(header_size)
+            blob_type = ""
+            data_size = 0
+            for field, wire, value in _pb_fields(header):
+                if field == 1 and wire == 2:
+                    blob_type = value.decode("utf-8", "replace")
+                elif field == 3 and wire == 0:
+                    data_size = value
+            if data_size <= 0 or data_size > 64 * 1024 * 1024:
+                raise ValueError("PBF Blob 长度异常：%d" % data_size)
+            blob = fp.read(data_size)
+            if len(blob) != data_size:
+                raise ValueError("PBF 文件被截断")
+            if blob_type != "OSMData":
+                continue
+            raw = None
+            for field, wire, value in _pb_fields(blob):
+                if field == 1 and wire == 2:
+                    raw = value
+                elif field == 3 and wire == 2:
+                    try:
+                        raw = zlib.decompress(value)
+                    except Exception as exc:
+                        raise ValueError("PBF zlib 解压失败：%s" % exc)
+            if raw is None:
+                continue
+            blocks += 1
+            strings = []
+            groups = []
+            granularity = 100
+            lat_offset = 0
+            lon_offset = 0
+            for field, wire, value in _pb_fields(raw):
+                if field == 1 and wire == 2:
+                    strings = _pb_stringtable(value)
+                elif field == 2 and wire == 2:
+                    groups.append(value)
+                elif field == 17 and wire == 0:
+                    granularity = value or 100
+                elif field == 19 and wire == 0:
+                    lat_offset = _pb_int64(value)
+                elif field == 20 and wire == 0:
+                    lon_offset = _pb_int64(value)
+            if not strings:
+                continue
+            for group in groups:
+                for field, wire, value in _pb_fields(group):
+                    if field == 1 and wire == 2:
+                        node = _pbf_node(value, strings, granularity, lat_offset, lon_offset)
+                        nodes[node["id"]] = node
+                    elif field == 2 and wire == 2:
+                        for node in _pbf_dense(value, strings, granularity,
+                                               lat_offset, lon_offset):
+                            nodes[node["id"]] = node
+                    elif field == 3 and wire == 2:
+                        way = _pbf_way(value, strings)
+                        ways[way["id"]] = way
+                    elif field == 4 and wire == 2:
+                        rel = _pbf_relation(value, strings)
+                        relations.append(rel)
+
+    # 把 way 的节点引用展开为 geometry；relation 的 way 成员也带 geometry。
+    for way in ways.values():
+        geom = []
+        for ref in way.pop("refs", []):
+            node = nodes.get(ref)
+            if node:
+                geom.append({"lon": node["lon"], "lat": node["lat"]})
+        way["geometry"] = geom
+    for rel in relations:
+        out_members = []
+        for member in rel.get("members", []):
+            mm = dict(member)
+            if mm.get("type") == "way":
+                way = ways.get(mm.get("ref"))
+                if way:
+                    mm["geometry"] = way.get("geometry", [])
+            out_members.append(mm)
+        rel["members"] = out_members
+
+    elements = list(nodes.values()) + list(ways.values()) + relations
+    _emit(emit, "[i] 解析 OSM PBF：%d 个 block / %d 个 node / %d 个 way / %d 个 relation" % (
+        blocks, len(nodes), len(ways), len(relations)))
+    if not elements:
+        raise ValueError("PBF 里没有可用的 OSM 元素（可能只包含 header）")
+    return elements
+
 def load_local_osm(path, emit=None):
     """
     读取本地 OSM 数据，支持：
       - Overpass JSON：{"elements":[...]} 或直接 elements 列表；
       - GeoJSON：交给 load_custom_geojson；
-      - OSM XML：.osm / .xml，解析 node / way / relation 及 way 的 nd 引用。
+      - OSM XML：.osm / .xml，解析 node / way / relation 及 way 的 nd 引用；
+      - OSM PBF：.pbf / .osm.pbf，纯 Python protobuf 解码，无需 osmium。
     """
     if not path:
         return []
@@ -1259,6 +1703,8 @@ def load_local_osm(path, emit=None):
     if not os.path.isfile(path):
         raise ValueError("本地 OSM 文件不存在：%s" % path)
     lower = path.lower()
+    if lower.endswith((".pbf", ".osm.pbf")):
+        return _parse_osm_pbf(path, emit)
     if lower.endswith((".osm", ".xml")):
         return _parse_osm_xml(path, emit)
     with open(path, "r", encoding="utf-8") as fp:
@@ -1665,7 +2111,9 @@ def parse_roads(elements):
         pts = line_of_geometry(geom)
         if len(pts) < 2:
             continue
-        if hw in WALK_HIGHWAYS:
+        if hw == "pedestrian":
+            kind, bid, width = "pedestrian", BID_WALK, ROAD_WIDTH_WALK
+        elif hw in WALK_HIGHWAYS:
             kind, bid, width = "walk", BID_WALK, ROAD_WIDTH_WALK
         elif hw in MAJOR_HIGHWAYS:
             kind, bid, width = "main", BID_ROAD, ROAD_WIDTH_MAIN
@@ -2089,6 +2537,9 @@ def tree_segments(extras, H, x, z, rnd, kind="oak"):
     if kind == "spruce":
         trunk = rnd.randint(5, 8)
         log_bid, leaf_bid = BID_SPRUCE_LOG, BID_SPRUCE_LEAF
+    elif kind == "jungle":
+        trunk = rnd.randint(7, 11)
+        log_bid, leaf_bid = BID_JUNGLE_LOG, BID_JUNGLE_LEAF
     elif kind == "birch":
         trunk = rnd.randint(4, 6)
         log_bid, leaf_bid = BID_BIRCH_LOG, BID_BIRCH_LEAF
@@ -2117,7 +2568,7 @@ def tree_segments(extras, H, x, z, rnd, kind="oak"):
                 branches.append((x + 2 * dx, z + 2 * dz, by + 2))
 
     # 树冠：以顶点为球心撒叶，半径随树种不同
-    rad = 2 if kind == "oak" else (2 if kind == "birch" else 1)
+    rad = 3 if kind == "jungle" else (2 if kind in ("oak", "birch") else 1)
     cy = top if kind == "spruce" else top - 1
     for dy in range(-1, 2):
         rr = rad if dy == 0 else max(1, rad - 1)
@@ -2169,7 +2620,7 @@ def street_trees(extras, H, roads, proj, occupied, road_keys, rnd, emit=None, st
                     continue
                 if (lx, lz) in extras:
                     continue
-                kind = rnd.choice(("oak", "oak", "birch", "spruce"))
+                kind = biome_tree_kind(lx, lz, rnd)
                 if tree_segments(extras, H, lx, lz, rnd, kind=kind):
                     used.add((lx, lz))
                     planted += 1
@@ -2279,7 +2730,8 @@ def apply_parks(extras, H, parks, proj, occupied, seed=None, emit=None):
             continue
         if rnd.random() >= TREE_CHANCE:
             continue
-        if tree_segments(extras, H, x, z, rnd):
+        if tree_segments(extras, H, x, z, rnd,
+                         kind=biome_tree_kind(x, z, rnd)):
             trees += 1
     _emit(emit, "[+] 公园：%d 个，覆盖 %d 格，种树 %d 棵" % (
         len(parks), len(cells), trees))
@@ -2319,7 +2771,12 @@ def apply_street_props(extras, H, roads, proj, occupied, road_keys, rnd, emit=No
         pts = [proj(lon, lat) for lon, lat in r["line"]]
         if len(pts) < 2:
             continue
-        step = 12 if r["kind"] == "main" else 18
+        if r["kind"] == "main":
+            step = 12
+        elif r["kind"] == "pedestrian":
+            step = 8
+        else:
+            step = 18
         for (fx, fz) in walk_line(pts, step):
             x, z = int(round(fx)), int(round(fz))
             if not (0 <= x < MAP_W and 0 <= z < MAP_W):
@@ -2334,8 +2791,13 @@ def apply_street_props(extras, H, roads, proj, occupied, road_keys, rnd, emit=No
                 if (lx, lz) in road_keys or (lx, lz) in occupied:
                     continue
                 h = H[lz][lx]
-                add_seg(extras, (lx, lz), (h + 1, h + 3, BID_COBBLE_WALL))
-                add_seg(extras, (lx, lz), (h + 4, h + 4, BID_LANTERN))
+                if r["kind"] == "pedestrian":
+                    # 商业步行街：黑色灯柱 + 末地烛，形成现代路灯带
+                    add_seg(extras, (lx, lz), (h + 1, h + 3, BID_BLACK))
+                    add_seg(extras, (lx, lz), (h + 4, h + 4, BID_END_ROD))
+                else:
+                    add_seg(extras, (lx, lz), (h + 1, h + 3, BID_COBBLE_WALL))
+                    add_seg(extras, (lx, lz), (h + 4, h + 4, BID_LANTERN))
                 lamps += 1
                 break
         if r["kind"] != "main":
@@ -2959,7 +3421,8 @@ def build_structure(pts, height, mat, H, extras, stats, kind="house",
     → 家具 → 屋顶（人字坡 / 尖顶 / 带女儿墙的平顶）。
     轮廓仍然走 edge_cells + raster_ring + fill_diagonal_holes，保证 4-连通不漏缝。
     """
-    for k in ("roofs", "windows", "floors", "stairs", "doors", "decor", "chests"):
+    for k in ("roofs", "windows", "floors", "stairs", "doors", "decor",
+              "chests", "lights"):
         stats.setdefault(k, 0)
     if rnd is None:
         rnd = random.Random(20260101)
@@ -2990,6 +3453,7 @@ def build_structure(pts, height, mat, H, extras, stats, kind="house",
     wy_band = max(base + 1, min(wy_band, top - win_h))
 
     cols = {}
+    window_cols = []
     for (x, z) in walls:
         y0 = H[z][x] + 1
         if top < y0:
@@ -3010,6 +3474,7 @@ def build_structure(pts, height, mat, H, extras, stats, kind="house",
             if eave_y <= top:
                 # 窗檐：上半楼梯压在窗顶，正面有出挑的立体感
                 add_seg(cols, (x, z), (eave_y, eave_y, BID_EAVE[dirs.get((x, z), "north")]))
+            window_cols.append((x, z, wy, wy + win_h - 1))
             stats["windows"] += 1
         else:
             cols[(x, z)] = [(y0, top, mat["wall"])]
@@ -3034,6 +3499,9 @@ def build_structure(pts, height, mat, H, extras, stats, kind="house",
                     BLOCK_ENTITIES[out] = {"y": oh + 1, "sign": label[:60]}
                     stats["signs"] = stats.get("signs", 0) + 1
             stats["doors"] += 1
+            if kind in ("house", "restaurant", "shop") and dy + 2 <= top:
+                add_seg(cols, door_cell, (dy + 2, dy + 2, BID_LANTERN))
+                stats["lights"] += 1
 
     interior = roof_cells - walls
     stairs, holes = plan_stairs(interior, base) if interior else ([], set())
@@ -3067,6 +3535,46 @@ def build_structure(pts, height, mat, H, extras, stats, kind="house",
     # ---------- 家具 / 战利品 ----------
     decorate(cols, interior, base, mat, kind, rnd, BLOCK_ENTITIES, stats,
              holes | {s[0] for s in stairs})
+
+    # ---------- 智能夜间照明 ----------
+    # 高层：窗户内侧每隔几层随机放海晶灯 / 常亮红石灯。光源不与红石线连接，
+    # 海晶灯作为主光源，红石灯只保留 lit=true 状态，避免触发红石更新。
+    if height > 4 * LEVEL_HEIGHT and kind in ("office", "shop", "school", "industrial"):
+        for (wx, wz, wy0, wy1) in window_cols:
+            if rnd.random() > 0.30:
+                continue
+            f = dirs.get((wx, wz), "south")
+            dx, dz = DIR_VEC[f]
+            ix, iz = wx - dx, wz - dz
+            if not (0 <= ix < MAP_W and 0 <= iz < MAP_W):
+                continue
+            if (ix, iz) not in roof_cells or (ix, iz) in walls:
+                continue
+            for ly in range(base + 2, top - 1, 4):
+                if rnd.random() > 0.55:
+                    continue
+                lamp = BID_LAMP if rnd.random() < 0.75 else BID_LAMP_RED
+                add_seg(cols, (ix, iz), (ly, ly, lamp))
+                stats["lights"] += 1
+
+    # 住宅：门口灯笼 + 花园火把（沿外墙每 5 格采一个点，最多 8 支）
+    if kind in ("house", "restaurant"):
+        garden = []
+        for (wx, wz) in sorted(walls):
+            f = dirs.get((wx, wz), "south")
+            dx, dz = DIR_VEC[f]
+            ox, oz = wx + dx, wz + dz
+            if not (0 <= ox < MAP_W and 0 <= oz < MAP_W):
+                continue
+            if (ox, oz) in roof_cells or (ox, oz) in walls:
+                continue
+            if road_cells and (ox, oz) in road_cells:
+                continue
+            garden.append((ox, oz))
+        for ox, oz in garden[::5][:8]:
+            oh = H[oz][ox]
+            add_seg(cols, (ox, oz), (oh + 1, oh + 1, BID_TORCH))
+            stats["lights"] += 1
 
     # ---------- 屋顶 ----------
     roof_y = top + 1
@@ -3103,7 +3611,7 @@ def build_buildings(items, proj, H, extras=None, ents=None, emit=None, road_cell
     BLOCK_ENTITIES.clear()
     BLOCK_ENTITIES.update(ents)
     stats = {"roofs": 0, "windows": 0, "floors": 0, "stairs": 0,
-             "doors": 0, "decor": 0, "chests": 0, "signs": 0}
+             "doors": 0, "decor": 0, "chests": 0, "signs": 0, "lights": 0}
     rnd = random.Random(SEED if seed is None else seed)
     used = 0
     total = max(1, len(items))
@@ -3123,9 +3631,10 @@ def build_buildings(items, proj, H, extras=None, ents=None, emit=None, road_cell
     glass_cols = sum(1 for v in extras.values()
                      if any(s[2] == BID_GLASS for s in v))
     _emit(emit, "[+] 建筑：解析 %d 栋，落地 %d 栋（封顶 %d），窗位 %d 个，门 %d，"
-                "楼板 %d 层，楼梯 %d 格，家具 %d 件，宝箱 %d" % (
+                "楼板 %d 层，楼梯 %d 格，家具 %d 件，宝箱 %d，灯 %d" % (
                     len(items), used, stats["roofs"], stats["windows"], stats["doors"],
-                    stats["floors"], stats["stairs"], stats["decor"], stats["chests"]))
+                    stats["floors"], stats["stairs"], stats["decor"], stats["chests"],
+                    stats["lights"]))
     info = dict(stats)
     info.update({"parsed": len(items), "used": used,
                  "glass_columns": glass_cols, "wall_columns": len(extras)})
@@ -3655,11 +4164,13 @@ def _protected_old_coords(old_root, old_secs):
     return protected
 
 
-def merge_chunk_roots(old_root, new_root, protect_player=True):
+def merge_chunk_roots(old_root, new_root, protect_player=True,
+                      overwrite_existing=False):
     """
-    增量差异覆盖：
+    增量安全合并：
       - 旧空气格：新方块非空气就填入；
-      - 旧非空气格：新方块非空气且 blockstate 不同 -> 覆盖；
+      - 旧非空气格：默认一律保留（玩家用石头搭的基地也不动）；
+      - overwrite_existing=True 时才允许新非空气方块覆盖旧非空气方块；
       - 旧 block_entities 坐标、旧床/箱子/熔炉等容器坐标 -> 永远保留旧方块；
       - 旧区块独有的 section / 旧 block_entities 原样保留。
     返回新的 NBT 根节点，不修改入参。
@@ -3692,7 +4203,9 @@ def merge_chunk_roots(old_root, new_root, protect_player=True):
                 coord = (i & 15, base + (i >> 8), (i >> 4) & 15)
                 if coord in protected:
                     states.append(old)
-                elif (not _is_air_entry(new)
+                elif _is_air_entry(new):
+                    states.append(old)
+                elif (overwrite_existing
                       and _palette_key(old) != _palette_key(new)):
                     states.append(new)
                 else:
@@ -3732,24 +4245,119 @@ def merge_chunk_roots(old_root, new_root, protect_player=True):
     return out
 
 
-def merge_chunk_bytes(old_bytes, new_bytes):
+def merge_chunk_bytes(old_bytes, new_bytes, overwrite_existing=False):
     old_root = dec_root(old_bytes, gunzip=False)
     new_root = dec_root(new_bytes, gunzip=False)
-    return enc_root(T_CMP, merge_chunk_roots(old_root, new_root))
+    return enc_root(T_CMP, merge_chunk_roots(
+        old_root, new_root, overwrite_existing=overwrite_existing))
 
 
 class SaveWriteError(Exception):
     """存档写不进去（被游戏占用 / 没权限 / 磁盘满）时抛这个。"""
 
 
-def write_region(path, entries, incremental=False, merge_indices=None):
+BACKUP_DIR_NAME = ".backup"
+BACKUP_KEEP = 5
+
+
+def backup_region(region_path, backup_dir=None, keep=BACKUP_KEEP, emit=None):
+    """
+    在正式写入 .mca 前，把旧文件复制到 <world>/.backup/，并只保留最近 keep 份。
+    返回备份文件路径；旧文件不存在时返回 None。
+    """
+    region_path = os.path.abspath(os.path.expanduser(str(region_path)))
+    if not os.path.isfile(region_path) or os.path.getsize(region_path) <= 0:
+        return None
+    if backup_dir is None:
+        backup_dir = os.path.join(os.path.dirname(os.path.dirname(region_path)),
+                                  BACKUP_DIR_NAME)
+    backup_dir = os.path.abspath(os.path.expanduser(str(backup_dir)))
+    try:
+        os.makedirs(backup_dir, exist_ok=True)
+        stamp = time.strftime("%Y%m%d%H%M%S")
+        base = os.path.basename(region_path)
+        dest = os.path.join(backup_dir, "%s.bak_%s" % (base, stamp))
+        n = 1
+        while os.path.exists(dest):
+            dest = os.path.join(backup_dir, "%s.bak_%s_%d" % (base, stamp, n))
+            n += 1
+        tmp = dest + ".tmp"
+        shutil.copy2(region_path, tmp)
+        os.replace(tmp, dest)
+        backups = sorted(
+            [os.path.join(backup_dir, f) for f in os.listdir(backup_dir)
+             if ".bak_" in f and os.path.isfile(os.path.join(backup_dir, f))],
+            key=lambda p: os.path.getmtime(p), reverse=True)
+        for old in backups[max(1, int(keep)):]:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+        _emit(emit, "[i] 时光机备份：%s" % os.path.basename(dest))
+        return dest
+    except Exception as exc:
+        _emit(emit, "[!] 时光机备份失败（%s），继续写入" % type(exc).__name__)
+        return None
+
+
+def list_backups(world_dir):
+    """列出 world/.backup 下的 .mca 备份，最新在前。"""
+    world_dir = os.path.abspath(os.path.expanduser(str(world_dir)))
+    backup_dir = os.path.join(world_dir, BACKUP_DIR_NAME)
+    out = []
+    if not os.path.isdir(backup_dir):
+        return out
+    for name in os.listdir(backup_dir):
+        if ".bak_" not in name or name.endswith(".tmp"):
+            continue
+        path = os.path.join(backup_dir, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        out.append({"name": name, "path": path, "size": st.st_size,
+                    "mtime": st.st_mtime})
+    out.sort(key=lambda x: x["mtime"], reverse=True)
+    return out
+
+
+def restore_backup(world_dir, backup_path):
+    """把指定备份原子复制回 world/region/<原文件名>；返回目标路径。"""
+    world_dir = os.path.abspath(os.path.expanduser(str(world_dir)))
+    backup_path = os.path.abspath(os.path.expanduser(str(backup_path)))
+    backup_root = os.path.join(world_dir, BACKUP_DIR_NAME)
+    if os.path.commonpath([backup_path, backup_root]) != backup_root:
+        raise ValueError("备份文件不在该世界的 .backup 目录中")
+    name = os.path.basename(backup_path)
+    if ".bak_" not in name:
+        raise ValueError("备份文件名不合法")
+    region_name = name.split(".bak_", 1)[0]
+    if not region_name.endswith(".mca"):
+        raise ValueError("备份不是 .mca 文件")
+    target = os.path.join(world_dir, "region", region_name)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tmp = target + ".restore_tmp"
+    shutil.copy2(backup_path, tmp)
+    os.replace(tmp, target)
+    return target
+
+
+def write_region(path, entries, incremental=False, merge_indices=None,
+                 incremental_overwrite=False, backup=True):
     """
     写 region 文件。
 
     incremental=True 时先读取磁盘上的旧区块，对 merge_indices 指定的区块做
-    逐方块差异合并；旧箱子 / 床 / 容器坐标保护，未指定的旧区块原样保留。
+    逐方块安全合并；默认只填旧空气格，所有旧非空气方块（包括玩家基地）保留。
+    旧箱子 / 床 / 容器坐标额外保护，未指定的旧区块原样保留。
+    incremental_overwrite=True 时才允许新非空气方块覆盖旧非空气方块。
+    backup=True 时，覆盖已有 .mca 前自动写一份 .backup 快照（最多 5 份）。
     merge_indices 为 None 时合并 entries 里的所有区块（供直接调用本函数的场景）。
     """
+    if backup:
+        backup_region(path)
     if incremental:
         old_entries = read_region(path)
         merged = dict(entries)
@@ -3759,7 +4367,8 @@ def write_region(path, entries, incremental=False, merge_indices=None):
                 continue
             data, ts = merged[idx]
             try:
-                data = merge_chunk_bytes(old_entries[idx][0], data)
+                data = merge_chunk_bytes(old_entries[idx][0], data,
+                                         overwrite_existing=incremental_overwrite)
             except Exception as exc:
                 raise SaveWriteError("区块 %d 增量合并失败（%s），已停止写入以保护旧存档"
                                      % (idx, type(exc).__name__))
@@ -4016,6 +4625,171 @@ def verify_world(world_dir, H, extras, emit=None, max_report=20):
 # ============================================================================
 # 对外主函数
 # ============================================================================
+
+# ============================================================================
+# 网络管家 / 卫星底图 / 本地缓存
+# ============================================================================
+
+_PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+               "ALL_PROXY", "all_proxy")
+
+
+@contextmanager
+def _temporary_proxy(proxy):
+    """在 generate_world 期间临时注入代理，退出时原样恢复用户环境。"""
+    old = {k: os.environ.get(k) for k in _PROXY_KEYS}
+    try:
+        if proxy:
+            value = str(proxy).strip()
+            if value:
+                for key in _PROXY_KEYS[:4]:
+                    os.environ[key] = value
+        yield
+    finally:
+        for key, value in old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def detect_proxy_candidates(ports=None, timeout=0.08):
+    """探测本机常见代理端口，返回去重后的 http://127.0.0.1:port 列表。"""
+    found = []
+    for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+        value = os.environ.get(key)
+        if value and value not in found:
+            found.append(value)
+    ports = ports or (7890, 7891, 7897, 1080, 10809, 1087,
+                      8080, 8888, 3128, 2080, 8118)
+    for port in ports:
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
+                url = "http://127.0.0.1:%d" % int(port)
+                if url not in found:
+                    found.append(url)
+        except Exception:
+            continue
+    return found
+
+
+def clear_osm_cache(cache_dir, emit=None):
+    """清理本工具的 Overpass 缓存；返回 (文件数, 释放字节数)。"""
+    if not cache_dir:
+        return 0, 0
+    cache_dir = os.path.abspath(os.path.expanduser(str(cache_dir)))
+    if not os.path.isdir(cache_dir):
+        return 0, 0
+    count = 0
+    total = 0
+    patterns = ("osm_v2_*.json", "osm_v2_*.tmp", "*.osm.tmp")
+    seen = set()
+    try:
+        import glob
+        for pattern in patterns:
+            for path in glob.glob(os.path.join(cache_dir, pattern)):
+                if path in seen or not os.path.isfile(path):
+                    continue
+                seen.add(path)
+                try:
+                    total += os.path.getsize(path)
+                    os.remove(path)
+                    count += 1
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    _emit(emit, "[+] 缓存清理：%d 个文件，释放 %.1f KB" % (count, total / 1024.0))
+    return count, total
+
+
+def _lonlat_to_tile(lon, lat, zoom):
+    n = float(1 << int(zoom))
+    x = (float(lon) + 180.0) / 360.0 * n
+    lat = max(-85.05112878, min(85.05112878, float(lat)))
+    rad = math.radians(lat)
+    y = (1.0 - math.log(math.tan(rad) + 1.0 / math.cos(rad)) / math.pi) / 2.0 * n
+    return x, y
+
+
+def fetch_satellite_image(bbox, output_path, size=640, zoom=None, emit=None):
+    """
+    下载真实卫星底图并裁剪到 bbox，供 GUI 生成“生成图 / 卫星图”对比滑块。
+    使用 Esri World Imagery 公共瓦片；失败抛异常，由 GUI 降级为只显示生成图。
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        raise RuntimeError("缺少 Pillow，无法生成卫星对比图")
+    south, west, north, east = [float(v) for v in bbox]
+    if not (south < north and west < east):
+        raise ValueError("bbox 无效")
+    if Image is None:
+        raise RuntimeError("缺少 Pillow")
+    if zoom is None:
+        zoom = 17
+        while zoom > 10:
+            x0, y0 = _lonlat_to_tile(west, north, zoom)
+            x1, y1 = _lonlat_to_tile(east, south, zoom)
+            if (math.floor(x1) - math.floor(x0) + 1) * (math.floor(y1) - math.floor(y0) + 1) <= 16:
+                break
+            zoom -= 1
+    zoom = int(zoom)
+    x0f, y0f = _lonlat_to_tile(west, north, zoom)
+    x1f, y1f = _lonlat_to_tile(east, south, zoom)
+    x0, y0 = int(math.floor(x0f)), int(math.floor(y0f))
+    x1, y1 = int(math.floor(x1f)), int(math.floor(y1f))
+    n = 1 << zoom
+    x0 = max(0, min(n - 1, x0)); x1 = max(0, min(n - 1, x1))
+    y0 = max(0, min(n - 1, y0)); y1 = max(0, min(n - 1, y1))
+    if x1 < x0: x0, x1 = x1, x0
+    if y1 < y0: y0, y1 = y1, y0
+    cols, rows = x1 - x0 + 1, y1 - y0 + 1
+    mosaic = Image.new("RGB", (cols * 256, rows * 256), (18, 24, 32))
+    got = 0
+    errors = []
+    headers = {"User-Agent": "MC-OSM-Generator/1.7 (+https://github.com/cyrus8765/MC-OSM-Generator)",
+               "Accept": "image/avif,image/webp,image/png,image/*,*/*;q=0.8"}
+    for ty in range(y0, y1 + 1):
+        for tx in range(x0, x1 + 1):
+            urls = [
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/%d/%d/%d" % (zoom, ty, tx),
+                "https://tile.openstreetmap.org/%d/%d/%d.png" % (zoom, tx, ty),
+            ]
+            for url in urls:
+                try:
+                    req = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=18) as resp:
+                        raw = resp.read()
+                    tile = Image.open(BytesIO(raw)).convert("RGB")
+                    tile = tile.resize((256, 256), Image.LANCZOS)
+                    mosaic.paste(tile, ((tx - x0) * 256, (ty - y0) * 256))
+                    got += 1
+                    errors = []
+                    break
+                except Exception as exc:
+                    errors.append("%s: %s" % (type(exc).__name__, str(exc)[:100]))
+            if errors:
+                _emit(emit, "[!] 卫星瓦片 %d/%d 下载失败：%s" % (tx, ty, errors[-1]))
+    if got == 0:
+        raise RuntimeError("卫星瓦片全部下载失败：%s" % (errors[-1] if errors else "unknown"))
+    left = int(round((x0f - x0) * 256))
+    top = int(round((y0f - y0) * 256))
+    right = int(round((x1f - x0) * 256))
+    bottom = int(round((y1f - y0) * 256))
+    left = max(0, min(mosaic.width - 1, left)); top = max(0, min(mosaic.height - 1, top))
+    right = max(left + 1, min(mosaic.width, right)); bottom = max(top + 1, min(mosaic.height, bottom))
+    crop = mosaic.crop((left, top, right, bottom))
+    crop = crop.resize((int(size), int(size)), Image.LANCZOS)
+    output_path = os.path.abspath(os.path.expanduser(str(output_path)))
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    tmp = output_path + ".tmp"
+    crop.save(tmp, "PNG")
+    os.replace(tmp, output_path)
+    _emit(emit, "[+] 卫星底图：%s（%d 块瓦片，zoom %d）" % (output_path, got, zoom))
+    return {"path": output_path, "zoom": zoom, "tiles": got,
+            "provider": "Esri World Imagery / OSM fallback"}
+
 def load_plugins(plugin_dir=None, emit=None):
     """
     扫描根目录 plugins/ 下的所有 .py，动态导入并返回模块列表。
@@ -4055,9 +4829,10 @@ def generate_world(bbox, save_path, status_callback,
                    tree_on=True, roof_style="gable", make_zip=False,
                    dem=None, schematic=False, workers=None, max_workers=None,
                    bridge_on=True, metro_on=True,
-                   incremental=False, custom_geojson_path=None,
-                   local_osm_path=None, palette_path=None,
-                   progress_preview_path=None):
+                   incremental=False, incremental_overwrite=False,
+                   custom_geojson_path=None, local_osm_path=None,
+                   palette_path=None, progress_preview_path=None,
+                   proxy=None, backup_on=True, biome_on=True):
     """
     生成一个完整的 Minecraft Java 版存档。
 
@@ -4091,8 +4866,10 @@ def generate_world(bbox, save_path, status_callback,
     metro_on : bool
         是否解析 OSM subway 并生成地下铁；关闭后跳过 subway 解析。
     incremental : bool
-        增量差异覆盖。为 True 时先读取磁盘旧区块：新非空气方块覆盖旧非空气方块，
-        但旧箱子 / 床 / 熔炉 / block_entities 坐标永远保留；新方块填入旧空气格。
+        增量安全合并。为 True 时先读取磁盘旧区块，只把新非空气方块填入旧空气格；
+        旧非空气方块（包括玩家自己搭的基地）默认一律保留，绝不抹掉。
+    incremental_overwrite : bool
+        仅高级场景使用。为 True 时允许新非空气方块覆盖旧非空气方块；默认 False。
     custom_geojson_path : str
         本地 GeoJSON 路径。传入后跳过所有 Overpass 网络请求，直接把
         Polygon 当建筑、LineString 当道路送入现有栅格化流程。
@@ -4106,6 +4883,13 @@ def generate_world(bbox, save_path, status_callback,
     progress_preview_path : str
         生成过程中的低分辨率缩略图输出路径。GUI 轮询该文件实现动态预览；
         为 None 时不写进度图。
+    proxy : str
+        HTTP/HTTPS 代理，例如 http://127.0.0.1:7890。仅在本函数执行期间注入，
+        退出后恢复原环境变量；为 None 时沿用系统环境。
+    backup_on : bool
+        覆盖 region 前是否自动写时光机备份。
+    biome_on : bool
+        是否按纬度 / 真实海拔强制映射雪原、热带沙漠、温带森林等群系。
 
     返回
     ----
@@ -4148,13 +4932,15 @@ def generate_world(bbox, save_path, status_callback,
     world_dir = os.path.abspath(str(save_path))
     level_name = str(world_name or os.path.basename(world_dir.rstrip(os.sep)) or "TestWorld")
 
-    with _LOCK:
+    with _temporary_proxy(proxy), _LOCK:
         snap = _snapshot()
         try:
             globals()["WORLD"] = level_name
             globals()["MAP_SIZE"] = int(map_size)
             globals()["MAP_W"] = ((int(map_size) + 15) // 16) * 16
             globals()["FIT_EXISTING"] = bool(fit_existing)
+            globals()["BIOME_ON"] = bool(biome_on)
+            globals()["REGION_LAT"] = (south + north) / 2.0
             globals()["WINDOW_ON"] = bool(window_on)
             globals()["ROOF_ON"] = bool(roof_on)
             globals()["PLATFORM"] = bool(platform_guard)
@@ -4228,6 +5014,14 @@ def generate_world(bbox, save_path, status_callback,
                       % (size, size, (size // 16 + 1) ** 2))
                 warnings.append("地图尺寸 %d 超过 200，内存占用较高" % size)
             apply_edge(H)
+            if is_dem:
+                globals()["ELEV_M"] = [[
+                    float(gray[min(z, size - 1)][min(x, size - 1)])
+                    for x in range(MAP_W)] for z in range(MAP_W)]
+            else:
+                globals()["ELEV_M"] = [[
+                    max(0.0, (H[z][x] - SEA_LEVEL) * 8.0)
+                    for x in range(MAP_W)] for z in range(MAP_W)]
             sea_now = resolve_sea(H)
             if sea_now is None:
                 globals()["SEA_ON"] = False
@@ -4237,6 +5031,10 @@ def generate_world(bbox, save_path, status_callback,
             else:
                 globals()["SEA_LEVEL"] = sea_now
             build_surface(H)
+            _emit(emit, "[+] 生态群系：%s（纬度 %.2f°，DEM %s，海拔 %.0f ~ %.0f m）" % (
+                "开启" if BIOME_ON else "关闭", REGION_LAT,
+                "真实" if is_dem else "灰度估算",
+                min(min(r) for r in ELEV_M), max(max(r) for r in ELEV_M)))
             if progress_preview_path:
                 _write_progress_preview(H, progress_preview_path, None, size=256)
             sea_cells = 0
@@ -4474,7 +5272,7 @@ def generate_world(bbox, save_path, status_callback,
                     progress_preview(force=True)
 
             if incremental:
-                _emit(emit, "[>] 增量模式：新方块覆盖旧地形，箱子/床/熔炉坐标保护")
+                _emit(emit, "[>] 增量安全模式：只填旧空气格；已有方块与玩家基地全部保留")
             if MAX_WORKERS > 1 and len(jobs) > 2:
                 _emit(emit, "[>] 并行编码 %d 个区块（%d 进程）" % (len(jobs), MAX_WORKERS))
                 build_chunks(jobs, MAX_WORKERS, emit, on_result=accept_chunk,
@@ -4486,7 +5284,9 @@ def generate_world(bbox, save_path, status_callback,
             progress_preview(force=True)
             try:
                 nbytes = write_region(region_path, entries, incremental=incremental,
-                                      merge_indices=touched)
+                                      merge_indices=touched,
+                                      incremental_overwrite=incremental_overwrite,
+                                      backup=bool(backup_on))
             except SaveWriteError as exc:
                 _emit(emit, "[!] %s" % exc)
                 raise
@@ -4570,6 +5370,7 @@ def generate_world(bbox, save_path, status_callback,
                 "decor": binfo.get("decor", 0),
                 "chests": binfo.get("chests", 0),
                 "signs": binfo.get("signs", 0),
+                "lights": binfo.get("lights", 0),
                 "roof_style": ROOF_STYLE,
                 "dem": is_dem,
                 "wall_columns": len(extras),
@@ -4587,6 +5388,7 @@ def generate_world(bbox, save_path, status_callback,
                 "spawn": (sx, sy, sz),
                 "heightmap": heightmap_path,
                 "incremental": bool(incremental),
+                "incremental_overwrite": bool(incremental_overwrite),
                 "custom_geojson": custom_geojson_path,
                 "local_osm": local_osm_path,
                 "palette": palette_path,
@@ -4594,6 +5396,10 @@ def generate_world(bbox, save_path, status_callback,
                 "plugins": plugin_results,
                 "workers": MAX_WORKERS,
                 "progress_preview": progress_preview_path,
+                "proxy": proxy or "",
+                "backup_on": bool(backup_on),
+                "biome_on": bool(biome_on),
+                "latitude": REGION_LAT,
                 "verify": report,
                 "elapsed": elapsed,
                 "warnings": warnings,
@@ -4608,4 +5414,7 @@ __all__ = ["generate_world", "verify_world", "export_zip", "read_dem",
            "apply_water", "apply_parks", "build_structure", "fetch_osm",
            "load_custom_geojson", "load_local_osm", "load_palette",
            "load_plugins", "apply_traffic", "render_height_preview",
-           "write_region", "build_chunks", "BLOCKS"]
+           "write_region", "build_chunks", "BLOCKS",
+           "detect_proxy_candidates", "clear_osm_cache",
+           "fetch_satellite_image", "backup_region", "list_backups",
+           "restore_backup"]

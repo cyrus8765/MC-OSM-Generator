@@ -34,7 +34,7 @@
 ## 为什么值得 Star
 
 - **不是"随机生成一座城"**：每一条路、每一栋楼、每一段河岸都能在 OSM 里找到来源；生成结果可复核、可拼接、可重复。
-- **不是"套壳 WorldEdit"**：NBT 标签、调色板位压缩、section 索引、区块编码全部手写，4,600+ 行纯 Python 内核。
+- **不是"套壳 WorldEdit"**：NBT 标签、调色板位压缩、section 索引、区块编码全部手写，5,400+ 行纯 Python 内核。
 - **不是"只能跑一次的实验"**：桌面端有 FIFO 批量队列、配置持久化、崩溃日志、窗口关闭保护、增量合并、GeoJSON 离线导入与多进程编码；Web 端有数据精算、比例尺换算、扁平 Blocks JSON 与一键 CLI 指令。
 
 ---
@@ -50,6 +50,16 @@
 | **FastAPI**<br>`server.py` | `uvicorn server:app --port 8000` | 静态页 + WebSocket | 不依赖 Streamlit 运行时，进度实时推送，易部署 | 自定义前端、多人共用 |
 
 所有入口共用同一个内核 `core.py`，参数语义与产物一致：存档目录、`.zip`、`.schem`、`preview.png`。
+
+### v1.7 · ATLAS：四项生产级增强
+
+- **PBF 离线导入**：`core.py` 自带纯 Python OSM PBF 解析，支持 `.pbf` / `.osm.pbf`，不再依赖 osmium / pyrosm；本地文件优先，网络只作为回退。
+- **安全增量**：`incremental=True` 默认保留所有旧非空气方块，只填补旧空气格，玩家基地不会被新生成覆盖；危险覆盖需显式打开 `incremental_overwrite=True`。
+- **SFTP 一键部署**：桌面端网络页签填服务器、端口、账号/密钥和远程 `world` 目录，生成后自动压缩 `region/`、断点续传、远端解压；底部状态栏显示 MB/s 与 ETA。
+- **存档时光机**：覆盖 `.mca` 前自动备份到 `<world>/.backup/`，默认保留最近 5 份；右侧「时光机」页签可选中备份并一键回滚。
+- **夜间灯光**：高层建筑窗内侧放红石灯/海晶灯，住宅门口挂灯笼、花园插火把，步行街两侧立末地烛路灯；全部为静态光源，不接红石 dust，避免错误更新。
+- **真实群系**：按 bbox 纬度 + DEM 海拔映射雪原 / 热带 / 温带；高海拔雪块与浮冰、热带沙与红沙、温带橡树/白桦混合，树木同步切换云杉/丛林形态。
+- **仿高德搜索**：`demo/app.html` 增加暗色联想下拉、500ms 防抖、分类图标、距离/地址、`flyTo` 平滑飞行和 200m 选择框。
 
 ### 界面
 
@@ -110,8 +120,8 @@ Data Console（iPhone 尺寸实机截图，Inspector + 比例尺 + 导出）：
 
 | 文件 | 职责 |
 | --- | --- |
-| `core.py` | 4,600+ 行内核：投影、栅格化、建筑 / 道路 / 水系 / 桥 / 地铁 / 植被、NBT / MCA 写入、增量差异合并、本地 OSM / GeoJSON、多进程编码、红石交通、POI、palette、插件钩子、自检、灰度预览、`.schem` |
-| `gui.py` | CustomTkinter 桌面客户端：批量队列、线程 + `queue.Queue`、增量 / GeoJSON / 并发进程高级设置、动态预览、配置持久化、崩溃兜底 |
+| `core.py` | 5,400+ 行内核：投影、栅格化、建筑 / 道路 / 水系 / 桥 / 地铁 / 植被、NBT / MCA 写入、增量差异合并、本地 OSM / GeoJSON、多进程编码、红石交通、POI、palette、插件钩子、自检、灰度预览、`.schem` |
+| `gui.py` | CustomTkinter 桌面客户端：批量队列、线程 + `queue.Queue`、增量 / GeoJSON / PBF / 并发进程高级设置、动态预览、SFTP 直传、时光机回滚、配置持久化、崩溃兜底 |
 | `app.py` | Streamlit 前端：地图框选、参数面板、进度、下载 |
 | `demo/app.html` | 单文件 Data Console：Leaflet、Inspector、比例尺、Blocks JSON、CLI 指令 |
 | `demo/mc-osm-demo.html` | 早期 Three.js 3D 实验场：体素预览、卫星对比 |

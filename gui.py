@@ -21,15 +21,20 @@ gui.py —— MC-OSM-Generator 桌面客户端（HUD 重构版 / CustomTkinter�
 
 import gc
 import json
+import math
 import os
 import platform
+import posixpath
 import queue
 import re
+import shlex
 import subprocess
 import tempfile
+import zipfile
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 import webbrowser
 
@@ -38,9 +43,11 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageDraw, ImageTk
 except ImportError:  # pragma: no cover
     Image = None
+    ImageDraw = None
+    ImageTk = None
 
 try:
     import psutil
@@ -51,6 +58,11 @@ try:
     import requests
 except ImportError:  # pragma: no cover
     requests = None
+
+try:
+    import paramiko
+except ImportError:  # pragma: no cover
+    paramiko = None
 
 import core
 
@@ -63,8 +75,8 @@ CRASH_LOG = os.path.join(APP_DIR, "crash_log.txt")
 
 GITHUB_URL = "https://github.com/cyrus8765/MC-OSM-Generator"
 PROJECT_NAME = "MC-OSM-Generator"
-VERSION = "v1.6 · INCREMENTAL"
-CURRENT_VERSION = "1.6.0"
+VERSION = "v1.7 · ATLAS"
+CURRENT_VERSION = "1.7.0"
 RELEASE_API = "https://api.github.com/repos/cyrus8765/MC-OSM-Generator/releases/latest"
 
 BG = "#0b0f17"
@@ -79,6 +91,33 @@ GREEN = "#54ff9f"
 
 MAX_LOG_LINES = 5000
 LOG_TRIM_LINES = 1000
+
+# 尺寸模板：一键把地图边长调到适合的规模
+TEMPLATES = {
+    "小村落 · 64": 64,
+    "小镇 · 128": 128,
+    "大城市 · 256": 256,
+    "超大城市 · 384": 384,
+}
+
+# GUI 没有 Leaflet，但提供同样语义的智能地名联想。F5 前先搜地点，
+# 点击结果会自动填入 200m x 200m 的经纬度框。
+PLACE_PRESETS = [
+    {"name": "鞍山", "lat": 41.1075, "lon": 122.9917,
+     "address": "辽宁省鞍山市 · 城市中心", "icon": "🏙️", "kind": "city"},
+    {"name": "鞍山站", "lat": 41.1170, "lon": 122.9940,
+     "address": "辽宁省鞍山市铁东区 · 火车站", "icon": "🚆", "kind": "station"},
+    {"name": "辽宁科技大学", "lat": 41.1054, "lon": 123.0072,
+     "address": "辽宁省鞍山市立山区 · 学校", "icon": "🎓", "kind": "school"},
+    {"name": "上海外滩", "lat": 31.2397, "lon": 121.4900,
+     "address": "上海市黄浦区 · 外滩", "icon": "🏙️", "kind": "city"},
+    {"name": "北京天安门", "lat": 39.9087, "lon": 116.3975,
+     "address": "北京市东城区 · 天安门广场", "icon": "🏛️", "kind": "landmark"},
+    {"name": "苏黎世", "lat": 47.3769, "lon": 8.5417,
+     "address": "瑞士苏黎世州 · 老城", "icon": "🏙️", "kind": "city"},
+    {"name": "东京", "lat": 35.6812, "lon": 139.7671,
+     "address": "日本东京都千代田区 · 东京站", "icon": "🚆", "kind": "station"},
+]
 
 
 def _default_save_path():
@@ -109,10 +148,21 @@ def default_config():
         "local_osm_path": "",
         "palette_path": "",
         "workers": "1",
+        "incremental_overwrite": False,
+        "proxy": "",
         "south": "47.3720",
         "west": "8.5380",
         "north": "47.3760",
         "east": "8.5420",
+        "backup_on": True,
+        "biome_on": True,
+        "sftp_host": "",
+        "sftp_port": "22",
+        "sftp_user": "root",
+        "sftp_password": "",
+        "sftp_key": "",
+        "sftp_remote_dir": "/root/server/world",
+        "sftp_auto": False,
     }
 
 
@@ -280,6 +330,89 @@ class ToolTip:
             self.tip = None
 
 
+
+
+class ComparisonViewer(tk.Toplevel):
+    """生成图 / 真实卫星图对比窗，中间分割线可拖动。"""
+
+    def __init__(self, master, generated_path, satellite_path, title="卫星对比"):
+        super().__init__(master)
+        self.title(title)
+        self.geometry("960x650")
+        self.minsize(640, 420)
+        self.configure(bg="#05070a")
+        self._ratio = 0.5
+        self._photo = None
+        self._drag = False
+        self._gen = None
+        self._sat = None
+        try:
+            self._gen = Image.open(generated_path).convert("RGB")
+            self._sat = Image.open(satellite_path).convert("RGB")
+        except Exception as exc:
+            ctk.CTkLabel(self, text="对比图读取失败：\n%s" % exc,
+                         text_color="#ff8a8a", justify="left").pack(padx=24, pady=24)
+            return
+        self.canvas = tk.Canvas(self, bg="#05070a", highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", lambda _e: self._render())
+        self.canvas.bind("<Button-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.canvas.bind("<ButtonRelease-1>", lambda _e: setattr(self, "_drag", False))
+        foot = ctk.CTkLabel(
+            self, text="左：生成图（灰度高度 + 材质预览）    右：真实卫星底图    "
+                      "拖动中间青色分割线对比",
+            font=("Microsoft YaHei UI", 10), text_color=DIM)
+        foot.pack(fill="x", pady=(0, 8))
+        self.after(60, self._render)
+
+    def _on_press(self, event):
+        self._drag = True
+        self._set_ratio(event.x)
+
+    def _on_drag(self, event):
+        if self._drag:
+            self._set_ratio(event.x)
+
+    def _set_ratio(self, x):
+        try:
+            w = max(1, self.canvas.winfo_width())
+            self._ratio = max(0.02, min(0.98, float(x) / w))
+            self._render()
+        except Exception:
+            pass
+
+    def _render(self):
+        if self._gen is None or self._sat is None or ImageTk is None:
+            return
+        try:
+            w = max(320, self.canvas.winfo_width())
+            h = max(220, self.canvas.winfo_height())
+            gen = self._gen.resize((w, h), Image.LANCZOS)
+            sat = self._sat.resize((w, h), Image.LANCZOS)
+            split = int(w * self._ratio)
+            out = gen.copy()
+            if 0 < split < w:
+                out.paste(sat.crop((split, 0, w, h)), (split, 0))
+            elif split >= w:
+                out = sat.copy()
+            draw = ImageDraw.Draw(out)
+            draw.line((split, 0, split, h), fill=(34, 230, 255), width=3)
+            draw.rectangle((split - 13, h // 2 - 16, split + 13, h // 2 + 16),
+                           fill=(5, 7, 10), outline=(34, 230, 255), width=2)
+            draw.text((split - 4, h // 2 - 6), "||", fill=(34, 230, 255))
+            draw.rectangle((12, 12, 142, 38), fill=(5, 7, 10))
+            draw.text((18, 18), "GENERATED", fill=(84, 255, 159))
+            draw.rectangle((w - 132, 12, w - 12, 38), fill=(5, 7, 10))
+            draw.text((w - 124, 18), "SATELLITE", fill=(34, 230, 255))
+            self._photo = ImageTk.PhotoImage(out)
+            self.canvas.delete("all")
+            self.canvas.create_image(0, 0, image=self._photo, anchor="nw")
+            self.canvas.create_line(split, 0, split, h, fill=CYAN, width=2)
+        except Exception:
+            pass
+
+
 def _version_tuple(value):
     nums = re.findall(r"\d+", str(value or ""))
     return tuple(int(n) for n in nums[:3]) or (0,)
@@ -320,6 +453,13 @@ class App(ctk.CTk):
         self.task_total = 0
         self._log_lines_added = 0
         self._checking_update = False
+        self._place_job = None
+        self.search_popup = None
+        self._compare_loading = False
+        self._compare_win = None
+        self._voice_done = False
+        self.last_world_dir = ""
+        self.last_cfg = None
 
         self._build_layout()
         self._load_into_ui()
@@ -385,7 +525,7 @@ class App(ctk.CTk):
             pass
 
     def _build_statusbar(self):
-        bar = ctk.CTkFrame(self, fg_color="#05070a", corner_radius=0, height=20)
+        bar = ctk.CTkFrame(self, fg_color="#05070a", corner_radius=0, height=27)
         bar.grid(row=1, column=0, columnspan=2, sticky="ew")
         bar.grid_propagate(False)
         bar.grid_columnconfigure(1, weight=1)
@@ -398,6 +538,13 @@ class App(ctk.CTk):
         self.status_eta = ctk.CTkLabel(
             bar, text="ETA: --", font=("Consolas", 9), text_color=CYAN, anchor="e")
         self.status_eta.grid(row=0, column=2, sticky="e", padx=(12, 12), pady=1)
+        self.transfer_bar = ctk.CTkProgressBar(
+            bar, height=3, corner_radius=0, progress_color=CYAN,
+            fg_color="#111827")
+        self.transfer_bar.set(0)
+        self.transfer_bar.grid(row=1, column=0, columnspan=3, sticky="ew",
+                               padx=12, pady=(0, 3))
+        self.transfer_bar.grid_remove()
 
     @staticmethod
     def _fmt_eta(seconds):
@@ -432,6 +579,21 @@ class App(ctk.CTk):
         except Exception:
             pass
 
+    def _on_sftp_progress(self, payload):
+        pct, speed, eta, msg = payload
+        try:
+            if pct is None:
+                self.transfer_bar.grid_remove()
+                self.status_eta.configure(text="ETA: --")
+                return
+            self.transfer_bar.grid()
+            self.transfer_bar.set(max(0.0, min(1.0, float(pct) / 100.0)))
+            eta_txt = self._fmt_eta(eta).replace("ETA: ", "")
+            self.status_eta.configure(
+                text="SFTP %d%% · %.2f MB/s · ETA %s" % (int(pct), float(speed), eta_txt))
+        except Exception:
+            pass
+
     def _bind_shortcuts(self):
         self.bind("<F5>", self._on_start_click)
         self.bind("<Control-o>", self._on_open_dir_shortcut)
@@ -455,7 +617,7 @@ class App(ctk.CTk):
     def _build_left(self):
         left = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=0)
         left.grid(row=0, column=0, sticky="nsew")
-        left.grid_rowconfigure(1, weight=1)
+        left.grid_rowconfigure(2, weight=1)
         left.grid_columnconfigure(0, weight=1)
 
         head = ctk.CTkFrame(left, fg_color="transparent")
@@ -473,36 +635,313 @@ class App(ctk.CTk):
             command=self._check_update)
         self.btn_update.pack(side="right", padx=(0, 8), pady=(6, 0))
 
+        self._build_search_bar(left)
+
         self.tabs = ctk.CTkTabview(
             left, fg_color=PANEL_2, segmented_button_fg_color=CARD,
             segmented_button_selected_color=CYAN, segmented_button_selected_hover_color=CYAN,
             segmented_button_unselected_color=CARD, text_color=TEXT,
             corner_radius=12, border_width=1, border_color="#1e2b3d",
         )
-        self.tabs.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
-        for name in ("基础配置", "高级生成", "关于"):
+        self.tabs.grid(row=2, column=0, sticky="nsew", padx=14, pady=6)
+        for name in ("基础配置", "高级生成", "网络", "关于"):
             self.tabs.add(name)
 
         self._build_tab_basic(self.tabs.tab("基础配置"))
         self._build_tab_advanced(self.tabs.tab("高级生成"))
+        self._build_tab_network(self.tabs.tab("网络"))
         self._build_tab_about(self.tabs.tab("关于"))
 
         foot = ctk.CTkFrame(left, fg_color="transparent")
-        foot.grid(row=2, column=0, sticky="ew", padx=14, pady=(6, 16))
-        foot.grid_columnconfigure(0, weight=1)
+        foot.grid(row=3, column=0, sticky="ew", padx=14, pady=(6, 16))
+        foot.grid_columnconfigure(0, weight=2)
+        foot.grid_columnconfigure(1, weight=3)
 
+        self.btn_demo = ctk.CTkButton(
+            foot, text="⚡ 一键体验", height=38, corner_radius=10,
+            fg_color="#10212b", hover_color="#163441", border_width=1,
+            border_color="#1f5a69", text_color=GREEN,
+            font=("Microsoft YaHei UI", 11, "bold"), command=self._one_click_demo)
+        self.btn_demo.grid(row=0, column=0, sticky="ew", pady=(0, 8), padx=(0, 6))
         self.btn_add = ctk.CTkButton(
             foot, text="＋  加入队列", height=38, corner_radius=10,
             fg_color=CARD, hover_color="#1b2836", border_width=1, border_color="#233043",
             text_color=CYAN, font=("Microsoft YaHei UI", 12, "bold"),
             command=self.add_to_queue)
-        self.btn_add.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        self.btn_add.grid(row=0, column=1, sticky="ew", pady=(0, 8))
 
         self.btn_run = GradientButton(foot, "🚀  开始生成", self.start_generate, height=58, bg=PANEL)
-        self.btn_run.grid(row=1, column=0, sticky="ew")
+        self.btn_run.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.lbl_state = ctk.CTkLabel(foot, text="就绪 · 等待参数", font=("Microsoft YaHei UI", 11),
                                       text_color=DIM, anchor="w")
-        self.lbl_state.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        self.lbl_state.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+
+    # ------------------------------------------------------------ 智能地名搜索
+
+    def _build_search_bar(self, parent):
+        wrap = ctk.CTkFrame(parent, fg_color="transparent")
+        wrap.grid(row=1, column=0, sticky="ew", padx=18, pady=(4, 2))
+        wrap.grid_columnconfigure(0, weight=1)
+        self.v_place = tk.StringVar()
+        self.ent_place = ctk.CTkEntry(
+            wrap, textvariable=self.v_place, height=34,
+            placeholder_text="搜索地名 / 车站 / 学校，如：鞍山", fg_color=CARD,
+            border_color="#233043", text_color=TEXT, corner_radius=8,
+            font=("Microsoft YaHei UI", 11))
+        self.ent_place.grid(row=0, column=0, sticky="ew")
+        self.ent_place.bind("<KeyRelease>", self._schedule_place_search)
+        self.ent_place.bind("<Escape>", lambda _e: self._hide_place_popup())
+        self.btn_place = ctk.CTkButton(
+            wrap, text="定位", width=54, height=34, fg_color="#10212b",
+            hover_color="#163441", border_width=1, border_color="#1f5a69",
+            text_color=GREEN, font=("Microsoft YaHei UI", 10, "bold"),
+            command=self._search_place_now)
+        self.btn_place.grid(row=0, column=1, padx=(8, 0))
+        ToolTip(self.ent_place,
+                "输入 500ms 后自动联想；点击结果会把 200m × 200m 的经纬度框填入下方。")
+
+    def _schedule_place_search(self, _event=None):
+        if self._place_job:
+            try:
+                self.after_cancel(self._place_job)
+            except Exception:
+                pass
+            self._place_job = None
+        q = self.v_place.get().strip()
+        if not q:
+            self._hide_place_popup()
+            return
+        self._place_job = self.after(500, lambda: self._do_place_search(q))
+
+    def _search_place_now(self):
+        q = self.v_place.get().strip()
+        if not q:
+            self.ent_place.focus_set()
+            return
+        self._do_place_search(q)
+
+    def _do_place_search(self, q):
+        self._place_job = None
+        local = self._local_place_hits(q)
+        self._show_place_popup(local, loading=True)
+        threading.Thread(target=self._place_search_worker,
+                         args=(q,), daemon=True).start()
+
+    def _place_search_worker(self, q):
+        hits = []
+        err = ""
+        try:
+            hits = self._fetch_place_hits(q)
+        except Exception as exc:
+            err = "%s: %s" % (type(exc).__name__, str(exc)[:120])
+        if not hits:
+            hits = self._local_place_hits(q)
+        try:
+            self.after(0, lambda: self._on_place_results(q, hits, err))
+        except Exception:
+            pass
+
+    def _on_place_results(self, q, hits, err=""):
+        if self.v_place.get().strip() != q:
+            return
+        if err:
+            self._append_log("[!] 地名联想网络不可用，使用本地预设：%s\n" % err)
+        self._show_place_popup(hits, loading=False)
+
+    @staticmethod
+    def _fetch_place_hits(q):
+        url = ("https://photon.komoot.io/api/?limit=6&lang=zh&q="
+               + urllib.parse.quote(q))
+        headers = {"User-Agent": "MC-OSM-Generator/1.7",
+                   "Accept": "application/json"}
+        if requests is not None:
+            resp = requests.get(url, timeout=8, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+        else:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=8) as fp:
+                data = json.loads(fp.read().decode("utf-8"))
+        out = []
+        for feat in (data.get("features") or [])[:6]:
+            if not isinstance(feat, dict):
+                continue
+            geom = feat.get("geometry") or {}
+            coords = geom.get("coordinates") or []
+            if len(coords) < 2:
+                continue
+            try:
+                lon, lat = float(coords[0]), float(coords[1])
+            except (TypeError, ValueError):
+                continue
+            props = feat.get("properties") or {}
+            name = (props.get("name") or props.get("street")
+                    or props.get("city") or q)
+            address = App._place_address(props)
+            out.append({"name": str(name), "lat": lat, "lon": lon,
+                        "address": address,
+                        "icon": App._place_icon(props),
+                        "kind": str(props.get("osm_value") or props.get("type") or "")})
+        return out
+
+    @staticmethod
+    def _place_address(props):
+        parts = []
+        street = props.get("street") or ""
+        number = props.get("housenumber") or ""
+        if street:
+            parts.append((street + (" " + number if number else "")).strip())
+        for key in ("district", "city", "state", "country"):
+            value = props.get(key)
+            if value and value not in parts:
+                parts.append(str(value))
+        if not parts:
+            value = props.get("osm_value") or props.get("type") or "OSM 地点"
+            parts.append(str(value))
+        return " · ".join(parts[:4])
+
+    @staticmethod
+    def _place_icon(props):
+        key = str(props.get("osm_key") or "").lower()
+        value = str(props.get("osm_value") or props.get("type") or "").lower()
+        text = (key + " " + value).lower()
+        if any(w in text for w in ("station", "halt", "subway", "train", "railway",
+                                   "bus", "airport")):
+            return "🚆"
+        if any(w in text for w in ("school", "university", "college", "kindergarten")):
+            return "🎓"
+        if any(w in text for w in ("city", "town", "village", "administrative")):
+            return "🏙️"
+        if any(w in text for w in ("park", "garden", "forest", "wood")):
+            return "🌳"
+        if any(w in text for w in ("hospital", "clinic", "pharmacy")):
+            return "🏥"
+        if any(w in text for w in ("museum", "attraction", "monument", "tourism")):
+            return "🏛️"
+        return "📍"
+
+    @staticmethod
+    def _local_place_hits(q):
+        low = q.lower()
+        out = []
+        for item in PLACE_PRESETS:
+            text = (item.get("name", "") + " " + item.get("address", "")).lower()
+            if low in text or any(part and part in low for part in item.get("name", "").split()):
+                out.append(dict(item))
+        return out
+
+    def _show_place_popup(self, items, loading=False):
+        self._hide_place_popup()
+        if not self.winfo_exists():
+            return
+        try:
+            width = max(320, self.ent_place.winfo_width())
+            height = 44 if loading else min(360, 14 + max(1, len(items)) * 54)
+            x = self.ent_place.winfo_rootx()
+            y = self.ent_place.winfo_rooty() + self.ent_place.winfo_height() + 4
+            top = tk.Toplevel(self)
+            top.overrideredirect(True)
+            top.transient(self)
+            top.attributes("-topmost", True)
+            top.geometry("%dx%d+%d+%d" % (width, height, x, y))
+            top.configure(bg="#05070a")
+            frame = ctk.CTkFrame(top, fg_color="#0d1420", corner_radius=10,
+                                 border_width=1, border_color="#2a3a50")
+            frame.pack(fill="both", expand=True)
+            self.search_popup = top
+            if loading:
+                ctk.CTkLabel(frame, text="正在联想地点…", text_color=DIM,
+                             font=("Microsoft YaHei UI", 10),
+                             anchor="w").pack(fill="x", padx=12, pady=10)
+            elif not items:
+                ctk.CTkLabel(frame, text="没有找到地点；可继续输入更具体的地名",
+                             text_color=DIM, font=("Microsoft YaHei UI", 10),
+                             anchor="w").pack(fill="x", padx=12, pady=10)
+            else:
+                for item in items[:6]:
+                    text = "%s  %s\n    %s" % (
+                        item.get("icon", "📍"), item.get("name", "未命名"),
+                        self._place_line(item))
+                    ctk.CTkButton(
+                        frame, text=text, anchor="w", height=50,
+                        fg_color="transparent", hover_color="#162335",
+                        text_color=TEXT, font=("Microsoft YaHei UI", 10),
+                        command=lambda h=item: self._apply_place_hit(h)
+                    ).pack(fill="x", padx=4, pady=1)
+        except Exception:
+            self.search_popup = None
+
+    def _place_line(self, item):
+        try:
+            s, w = float(self.v_south.get()), float(self.v_west.get())
+            n, e = float(self.v_north.get()), float(self.v_east.get())
+            lat0, lon0 = (s + n) / 2.0, (w + e) / 2.0
+            d = self._haversine_m(lat0, lon0, item.get("lat"), item.get("lon"))
+            dist = ("%.0f m" % d) if d < 1000 else ("%.1f km" % (d / 1000.0))
+        except Exception:
+            dist = "距离未知"
+        return "%s · %s" % (dist, item.get("address", "OSM 地点"))
+
+    @staticmethod
+    def _haversine_m(lat1, lon1, lat2, lon2):
+        r = 6371000.0
+        p1, p2 = math.radians(float(lat1)), math.radians(float(lat2))
+        dp = p2 - p1
+        dl = math.radians(float(lon2) - float(lon1))
+        a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        return 2 * r * math.asin(min(1.0, math.sqrt(a)))
+
+    def _hide_place_popup(self):
+        if self.search_popup is not None:
+            try:
+                self.search_popup.destroy()
+            except Exception:
+                pass
+            self.search_popup = None
+
+    def _apply_place_hit(self, hit):
+        try:
+            lat = float(hit.get("lat")); lon = float(hit.get("lon"))
+            dlat = 100.0 / 111320.0
+            dlon = 100.0 / (111320.0 * max(0.05, math.cos(math.radians(lat))))
+            self.v_south.set("%.6f" % (lat - dlat))
+            self.v_north.set("%.6f" % (lat + dlat))
+            self.v_west.set("%.6f" % (lon - dlon))
+            self.v_east.set("%.6f" % (lon + dlon))
+            self.v_place.set(str(hit.get("name") or ""))
+            self._hide_place_popup()
+            self._append_log("[+] 已定位：%s（200m 选区）\n" % hit.get("name", ""))
+            self.lbl_state.configure(text="已定位 · %s" % hit.get("name", ""),
+                                     text_color=CYAN)
+        except Exception as exc:
+            messagebox.showwarning("定位失败", str(exc))
+
+    def _one_click_demo(self):
+        if self.busy:
+            return
+        if self.tasks:
+            if not messagebox.askyesno(
+                    "队列不为空", "一键体验会清空当前任务队列并立即生成鞍山示例，继续吗？"):
+                return
+            self.tasks = []
+            self.task_states = []
+            self._save_task_queue()
+            self._refresh_queue()
+        preset = PLACE_PRESETS[0]
+        self.v_save.set(os.path.join(
+            os.path.dirname(_default_save_path()), "AnshanDemo"))
+        self.v_world.set("Anshan Demo")
+        self.v_size.set("128")
+        self.v_osm.set(True)
+        self.v_fit.set(False)
+        self.v_cache.set(True)
+        self.v_incremental.set(False)
+        self.v_workers.set(str(min(4, max(1, os.cpu_count() or 1))))
+        self._apply_place_hit(preset)
+        self._append_log("[i] 一键体验：鞍山 200m 选区 / 128 格 / OSM 建筑\n")
+        self.start_generate()
+
+    _tab_scroll_marker_placeholder = None
 
     def _tab_scroll(self, master):
         # 用普通 CTkFrame 而不是 CTkScrollableFrame：
@@ -540,13 +979,26 @@ class App(ctk.CTk):
         self.v_world = tk.StringVar()
         self._entry(f, self.v_world, "OSM World").grid(row=3, column=0, sticky="ew", pady=(0, 12))
 
-        self._label(f, "地图尺寸（方块）").grid(row=4, column=0, sticky="w", **pad)
+        self._label(f, "地图尺寸（方块） / 尺寸模板").grid(row=4, column=0, sticky="w", **pad)
+        sizerow = ctk.CTkFrame(f, fg_color="transparent")
+        sizerow.grid(row=5, column=0, sticky="ew", pady=(0, 12))
+        sizerow.grid_columnconfigure(0, weight=3)
+        sizerow.grid_columnconfigure(1, weight=2)
         self.v_size = tk.StringVar()
-        ctk.CTkOptionMenu(f, values=["64", "128", "256", "384"], variable=self.v_size,
+        ctk.CTkOptionMenu(sizerow, values=["64", "128", "256", "384"], variable=self.v_size,
                           height=34, fg_color=CARD, button_color="#1b2836",
                           button_hover_color="#243448", text_color=TEXT,
                           dropdown_fg_color=PANEL, dropdown_text_color=TEXT,
-                          corner_radius=8).grid(row=5, column=0, sticky="ew", pady=(0, 12))
+                          corner_radius=8).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.v_template = tk.StringVar(value="尺寸模板")
+        self.opt_template = ctk.CTkOptionMenu(
+            sizerow, values=["尺寸模板"] + list(TEMPLATES), variable=self.v_template,
+            height=34, fg_color=CARD, button_color="#1b2836",
+            button_hover_color="#243448", text_color=CYAN,
+            dropdown_fg_color=PANEL, dropdown_text_color=TEXT,
+            corner_radius=8, command=self._apply_template)
+        self.opt_template.grid(row=0, column=1, sticky="ew")
+        ToolTip(self.opt_template, "小村落 64 格、 小镇 128 格、 大城市 256 格。")
 
         self._label(f, "开关").grid(row=6, column=0, sticky="w", **pad)
         self.v_osm = tk.BooleanVar(value=True)
@@ -579,6 +1031,13 @@ class App(ctk.CTk):
             self._label(box, label, dim=True).pack(anchor="w")
             self._entry(box, var).pack(fill="x", pady=(2, 0))
 
+    def _apply_template(self, value):
+        size = TEMPLATES.get(value)
+        if size:
+            self.v_size.set(str(size))
+            self._append_log("[i] 尺寸模板：%s（%d × %d 格）\n" % (value, size, size))
+            self.lbl_state.configure(text="已套用模板 · %s" % value, text_color=CYAN)
+
     def _build_tab_advanced(self, tab):
         f = self._tab_scroll(tab)
         pad = {"padx": 4, "pady": (0, 6)}
@@ -604,7 +1063,7 @@ class App(ctk.CTk):
                       hover_color="#1b2836", border_width=1, border_color="#233043",
                       text_color=CYAN, command=self._browse_geojson).grid(row=0, column=1, padx=(8, 0))
 
-        self._label(f, "本地 OSM（.json / .osm / .xml，优先于 GeoJSON）").grid(
+        self._label(f, "本地 OSM（.pbf / .json / .osm / .xml，优先于 GeoJSON）").grid(
             row=4, column=0, sticky="w", **pad)
         orow = ctk.CTkFrame(f, fg_color="transparent")
         orow.grid(row=5, column=0, sticky="ew", pady=(0, 8))
@@ -643,16 +1102,29 @@ class App(ctk.CTk):
 
         self.v_incremental = tk.BooleanVar(value=False)
         self.chk_incremental = ctk.CTkCheckBox(
-            f, text="增量生成（保留已有建筑 / 床 / 箱子）", variable=self.v_incremental,
+            f, text="增量安全生成（只填空气，保护已有方块）", variable=self.v_incremental,
             onvalue=True, offvalue=False, fg_color=CYAN, hover_color=CYAN,
             border_color="#2a3a50", checkmark_color="#031018",
             text_color=TEXT, font=("Microsoft YaHei UI", 11))
         self.chk_incremental.grid(row=12, column=0, sticky="w", pady=(8, 6))
         ToolTip(self.chk_incremental,
-                "新方块会按坐标覆盖旧地形；旧箱子、床、熔炉和方块实体坐标永远保留。")
+                "读取旧区块后只把新非空气方块填入旧空气格；玩家基地、箱子、床、熔炉全部保留。")
+
+        opts = ctk.CTkFrame(f, fg_color="transparent")
+        opts.grid(row=13, column=0, sticky="ew", pady=(0, 4))
+        self.v_backup = tk.BooleanVar(value=True)
+        self.v_biome = tk.BooleanVar(value=True)
+        ctk.CTkSwitch(opts, text="时光机备份", variable=self.v_backup,
+                      progress_color=CYAN, text_color=TEXT,
+                      font=("Microsoft YaHei UI", 9)).grid(row=0, column=0, sticky="w")
+        ctk.CTkSwitch(opts, text="真实气候群系", variable=self.v_biome,
+                      progress_color=CYAN, text_color=TEXT,
+                      font=("Microsoft YaHei UI", 9)).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ToolTip(opts, "时光机：覆盖 region 前自动备份到 .backup（最多 5 份）。\n"
+                      "真实气候群系：按纬度 + DEM 海拔映射雪原/热带/温带。")
 
         work = ctk.CTkFrame(f, fg_color="transparent")
-        work.grid(row=13, column=0, sticky="ew", pady=(0, 6))
+        work.grid(row=14, column=0, sticky="ew", pady=(0, 6))
         work.grid_columnconfigure(0, weight=1)
         self._label(work, "并发进程数", dim=True).grid(row=0, column=0, sticky="w")
         max_cpu = max(1, os.cpu_count() or 1)
@@ -666,20 +1138,351 @@ class App(ctk.CTk):
         self.opt_workers.grid(row=0, column=1, sticky="e")
         ToolTip(self.opt_workers, "ProcessPoolExecutor 进程数；建议不超过物理核心数。")
 
-        ctk.CTkLabel(f, text="增量：新方块覆盖旧地形，但箱子/床/熔炉坐标保护。\n"
-                             "本地 OSM：一旦选择就跳过所有 Overpass 请求。\n"
-                             "GeoJSON / OSM XML 都走同一套栅格化流程。\n"
+        ctk.CTkLabel(f, text="增量：只填空气格，已有方块和玩家基地绝不覆盖。\n"
+                             "本地 OSM：.pbf / XML / JSON 一旦选择就跳过 Overpass。\n"
+                             "GeoJSON / PBF / OSM 都走同一套栅格化流程。\n"
                              "进程数建议不超过物理核心数。",
                      justify="left", font=("Microsoft YaHei UI", 9), text_color=DIM
-                     ).grid(row=14, column=0, sticky="w", pady=(2, 6))
+                     ).grid(row=15, column=0, sticky="w", pady=(2, 6))
 
-        self._label(f, "导出").grid(row=15, column=0, sticky="w", **pad)
+        self._label(f, "导出").grid(row=16, column=0, sticky="w", **pad)
         self.v_schem = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(f, text="同时导出投影 .schem", variable=self.v_schem,
                         onvalue=True, offvalue=False, fg_color=CYAN, hover_color=CYAN,
                         border_color="#2a3a50", checkmark_color="#031018",
                         text_color=TEXT, font=("Microsoft YaHei UI", 11)
-                        ).grid(row=16, column=0, sticky="w", pady=(0, 4))
+                        ).grid(row=17, column=0, sticky="w", pady=(0, 4))
+
+    def _build_tab_network(self, tab):
+        f = self._tab_scroll(tab)
+        pad = {"padx": 4, "pady": (0, 4)}
+
+        self._label(f, "HTTP / HTTPS 代理（可留空）").grid(row=0, column=0, sticky="w", **pad)
+        row = ctk.CTkFrame(f, fg_color="transparent")
+        row.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        row.grid_columnconfigure(0, weight=1)
+        self.v_proxy = tk.StringVar()
+        self._entry(row, self.v_proxy, "http://127.0.0.1:7890").grid(row=0, column=0, sticky="ew")
+        ctk.CTkButton(row, text="自动探测", width=70, height=32, fg_color=CARD,
+                      hover_color="#1b2836", border_width=1, border_color="#233043",
+                      text_color=CYAN, command=self._auto_detect_proxy).grid(
+                          row=0, column=1, padx=(6, 0))
+        self.lbl_proxy_status = ctk.CTkLabel(
+            f, text="代理只注入本次生成，退出后恢复系统环境。",
+            font=("Microsoft YaHei UI", 9), text_color=DIM, anchor="w")
+        self.lbl_proxy_status.grid(row=2, column=0, sticky="w", pady=(0, 8))
+
+        self._label(f, "远程服务器直传（SFTP）").grid(row=3, column=0, sticky="w", **pad)
+        server = ctk.CTkFrame(f, fg_color="transparent")
+        server.grid(row=4, column=0, sticky="ew", pady=(0, 4))
+        server.grid_columnconfigure(0, weight=1)
+        self.v_sftp_host = tk.StringVar()
+        self.v_sftp_port = tk.StringVar(value="22")
+        self.v_sftp_user = tk.StringVar(value="root")
+        ctk.CTkEntry(server, textvariable=self.v_sftp_host, placeholder_text="服务器 IP",
+                     height=30, fg_color=CARD, border_color="#233043",
+                     text_color=TEXT).grid(row=0, column=0, sticky="ew")
+        ctk.CTkEntry(server, textvariable=self.v_sftp_port, width=52, height=30,
+                     fg_color=CARD, border_color="#233043",
+                     text_color=TEXT).grid(row=0, column=1, padx=(4, 0))
+        ctk.CTkEntry(server, textvariable=self.v_sftp_user, width=86, height=30,
+                     fg_color=CARD, border_color="#233043",
+                     text_color=TEXT).grid(row=0, column=2, padx=(4, 0))
+
+        self.v_sftp_password = tk.StringVar()
+        self.v_sftp_key = tk.StringVar()
+        keyrow = ctk.CTkFrame(f, fg_color="transparent")
+        keyrow.grid(row=5, column=0, sticky="ew", pady=(0, 4))
+        keyrow.grid_columnconfigure(0, weight=1)
+        ctk.CTkEntry(keyrow, textvariable=self.v_sftp_password, placeholder_text="密码（不填则用密钥）",
+                     show="*", height=30, fg_color=CARD, border_color="#233043",
+                     text_color=TEXT).grid(row=0, column=0, sticky="ew")
+        ctk.CTkButton(keyrow, text="密钥", width=54, height=30, fg_color=CARD,
+                      hover_color="#1b2836", border_width=1, border_color="#233043",
+                      text_color=CYAN, command=self._browse_sftp_key).grid(
+                          row=0, column=1, padx=(4, 0))
+
+        self.v_sftp_remote = tk.StringVar(value="/root/server/world")
+        ctk.CTkEntry(f, textvariable=self.v_sftp_remote,
+                     placeholder_text="远程 MC 存档目录 /root/server/world",
+                     height=30, fg_color=CARD, border_color="#233043",
+                     text_color=TEXT).grid(row=6, column=0, sticky="ew", pady=(0, 4))
+
+        sfrow = ctk.CTkFrame(f, fg_color="transparent")
+        sfrow.grid(row=7, column=0, sticky="ew", pady=(0, 2))
+        sfrow.grid_columnconfigure(0, weight=1)
+        self.v_sftp_auto = tk.BooleanVar(value=False)
+        ctk.CTkSwitch(sfrow, text="生成后自动上传", variable=self.v_sftp_auto,
+                      progress_color=CYAN, text_color=TEXT,
+                      font=("Microsoft YaHei UI", 9)).grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(sfrow, text="测试连接", width=70, height=28, fg_color=CARD,
+                      hover_color="#1b2836", border_width=1, border_color="#233043",
+                      text_color=GREEN, command=self._test_sftp).grid(row=0, column=1, padx=(4, 0))
+        self.lbl_sftp_status = ctk.CTkLabel(
+            f, text="支持断点续传 / 自动解压覆盖；大文件失败会保留 .part。",
+            font=("Microsoft YaHei UI", 8), text_color=DIM, anchor="w")
+        self.lbl_sftp_status.grid(row=8, column=0, sticky="w", pady=(0, 6))
+
+        self._label(f, "Overpass 缓存").grid(row=9, column=0, sticky="w", **pad)
+        cache_row = ctk.CTkFrame(f, fg_color="transparent")
+        cache_row.grid(row=10, column=0, sticky="ew", pady=(0, 4))
+        cache_row.grid_columnconfigure(0, weight=1)
+        self.lbl_cache = ctk.CTkLabel(
+            cache_row, text="缓存目录：跟随存档父目录", text_color=DIM,
+            font=("Microsoft YaHei UI", 8), anchor="w")
+        self.lbl_cache.grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(cache_row, text="清理缓存", width=78, height=28,
+                      fg_color="#2a1c22", hover_color="#3a252c",
+                      text_color="#ff9b9b", command=self._clear_cache).grid(
+                          row=0, column=1, padx=(6, 0))
+        ctk.CTkButton(f, text="打开 plugins 插件目录", height=30,
+                      fg_color=CARD, hover_color="#1b2836", border_width=1,
+                      border_color="#233043", text_color=VIOLET,
+                      command=self._open_plugins).grid(row=11, column=0,
+                                                       sticky="ew", pady=(0, 4))
+
+    def _auto_detect_proxy(self):
+        self.lbl_proxy_status.configure(text="正在探测本机代理端口…", text_color=CYAN)
+        def worker():
+            try:
+                urls = core.detect_proxy_candidates()
+            except Exception:
+                urls = []
+            self.after(0, lambda: self._on_proxy_detected(urls))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_proxy_detected(self, urls):
+        if urls:
+            self.v_proxy.set(urls[0])
+            self.lbl_proxy_status.configure(
+                text="发现代理：%s（已填入，可手动修改）" % urls[0], text_color=GREEN)
+            self._append_log("[+] 自动探测代理：%s\n" % ", ".join(urls[:4]))
+        else:
+            self.lbl_proxy_status.configure(text="没有探测到常见本地代理端口。",
+                                            text_color="#ffb648")
+
+    def _clear_cache(self):
+        save_path = self.v_save.get().strip()
+        cache_dir = os.path.dirname(os.path.abspath(os.path.expanduser(save_path))) if save_path else APP_DIR
+        if not messagebox.askyesno("清理缓存", "将删除目录中的 osm_v2_*.json 缓存：\n%s\n继续吗？" % cache_dir):
+            return
+        count, total = core.clear_osm_cache(cache_dir,
+                                            emit=lambda msg: self._append_log(msg + "\n"))
+        messagebox.showinfo("清理完成", "删除 %d 个缓存文件，释放 %.1f KB。" % (count, total / 1024.0))
+
+    def _open_plugins(self):
+        path = os.path.join(APP_DIR, "plugins")
+        try:
+            os.makedirs(path, exist_ok=True)
+        except Exception as exc:
+            messagebox.showwarning("打不开", str(exc))
+            return
+        self._open_path(path)
+
+    def _browse_sftp_key(self):
+        path = filedialog.askopenfilename(
+            title="选择 SSH 私钥",
+            filetypes=[("私钥", "*.*"), ("所有文件", "*.*")])
+        if path:
+            self.v_sftp_key.set(path)
+
+    def _sftp_values(self):
+        return {
+            "host": self.v_sftp_host.get().strip(),
+            "port": int(self.v_sftp_port.get().strip() or 22),
+            "user": self.v_sftp_user.get().strip() or "root",
+            "password": self.v_sftp_password.get(),
+            "key": self.v_sftp_key.get().strip(),
+            "remote": self.v_sftp_remote.get().strip() or "/root/server/world",
+            "sftp_remote_dir": self.v_sftp_remote.get().strip() or "/root/server/world",
+            "auto": bool(self.v_sftp_auto.get()),
+            "sftp_auto": bool(self.v_sftp_auto.get()),
+        }
+
+    def _sftp_client(self, cfg):
+        if paramiko is None:
+            raise RuntimeError("未安装 paramiko，请先执行：pip install paramiko")
+        host = cfg.get("host") or ""
+        if not host:
+            raise ValueError("服务器 IP 不能为空")
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        pkey = None
+        key_path = cfg.get("key") or ""
+        if key_path:
+            for cls in (getattr(paramiko, "RSAKey", None),
+                        getattr(paramiko, "Ed25519Key", None),
+                        getattr(paramiko, "ECDSAKey", None),
+                        getattr(paramiko, "DSSKey", None)):
+                if cls is None:
+                    continue
+                try:
+                    pkey = cls.from_private_key_file(key_path)
+                    break
+                except Exception:
+                    pkey = None
+            if pkey is None and not cfg.get("password"):
+                raise RuntimeError("私钥读取失败，且没有填写密码")
+        client.connect(
+            hostname=host, port=int(cfg.get("port") or 22),
+            username=cfg.get("user") or "root",
+            password=cfg.get("password") or None,
+            pkey=pkey, timeout=15, banner_timeout=15, auth_timeout=15,
+            look_for_keys=not bool(pkey), allow_agent=not bool(pkey))
+        return client, client.open_sftp()
+
+    @staticmethod
+    def _ssh_exec(client, command, timeout=90):
+        stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
+        code = stdout.channel.recv_exit_status()
+        err = stderr.read().decode("utf-8", "replace").strip()
+        out = stdout.read().decode("utf-8", "replace").strip()
+        if code != 0:
+            raise RuntimeError("远程命令失败（%d）：%s" % (code, (err or out)[:300]))
+        return out
+
+    def _sftp_progress(self, pct, speed, eta, msg=""):
+        self.log_queue.put(("__sftp_progress__", (pct, speed, eta, msg)))
+
+    def _test_sftp(self):
+        try:
+            cfg = self._sftp_values()
+        except Exception as exc:
+            messagebox.showwarning("参数错误", str(exc))
+            return
+        self.lbl_sftp_status.configure(text="正在连接 %s…" % cfg["host"], text_color=CYAN)
+        def worker():
+            err = ""
+            detail = ""
+            client = None
+            try:
+                client, sftp = self._sftp_client(cfg)
+                try:
+                    st = sftp.stat(cfg["remote"])
+                    detail = "目录存在，可写测试需生成时验证"
+                except IOError:
+                    detail = "目录不存在，上传时会自动 mkdir -p"
+                sftp.close()
+            except Exception as exc:
+                err = "%s: %s" % (type(exc).__name__, str(exc)[:180])
+            finally:
+                if client is not None:
+                    try: client.close()
+                    except Exception: pass
+            self.after(0, lambda: self._on_sftp_test(err, detail, cfg["remote"]))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_sftp_test(self, err, detail, remote):
+        if err:
+            self.lbl_sftp_status.configure(text="连接失败：%s" % err, text_color="#ff7a7a")
+        else:
+            self.lbl_sftp_status.configure(text="连接成功 · %s · %s" % (remote, detail),
+                                           text_color=GREEN)
+
+    def _sftp_upload(self, cfg, result):
+        """把 result.world_dir/region 压缩后 SFTP 上传，支持 .part 断点续传与 3 次重试。"""
+        world_dir = result.get("world_dir") or ""
+        region_dir = os.path.join(world_dir, "region")
+        if not os.path.isdir(region_dir):
+            raise RuntimeError("找不到 region 目录：%s" % region_dir)
+        remote_dir = cfg.get("sftp_remote_dir") or cfg.get("remote") or "/root/server/world"
+        archive = tempfile.mktemp(prefix="mc_osm_region_", suffix=".zip")
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+            for root, _dirs, files in os.walk(region_dir):
+                for name in files:
+                    src = os.path.join(root, name)
+                    arc = os.path.relpath(src, world_dir)
+                    zf.write(src, arc)
+        local_size = max(1, os.path.getsize(archive))
+        remote_zip = posixpath.join(remote_dir, ".mc_osm_upload_%d.zip" % int(time.time()))
+        remote_part = remote_zip + ".part"
+        last_err = None
+        self._sftp_progress(0, 0.0, 0, "准备上传")
+        try:
+            for attempt in range(3):
+                client = None
+                sftp = None
+                try:
+                    client, sftp = self._sftp_client(cfg)
+                    self._ssh_exec(client, "mkdir -p %s" % shlex.quote(remote_dir))
+                    try:
+                        offset = int(sftp.stat(remote_part).st_size)
+                    except IOError:
+                        offset = 0
+                    if offset > local_size:
+                        sftp.remove(remote_part)
+                        offset = 0
+                    start = time.time()
+                    sent = offset
+                    with open(archive, "rb") as fp:
+                        fp.seek(offset)
+                        with sftp.open(remote_part, "ab") as rf:
+                            try:
+                                rf.set_pipelined(True)
+                            except Exception:
+                                pass
+                            while True:
+                                chunk = fp.read(512 * 1024)
+                                if not chunk:
+                                    break
+                                rf.write(chunk)
+                                sent += len(chunk)
+                                elapsed = max(0.001, time.time() - start)
+                                speed = (sent - offset) / elapsed / (1024.0 * 1024.0)
+                                eta = (local_size - sent) / max(0.01, speed * 1024.0 * 1024.0)
+                                self._sftp_progress(
+                                    sent * 100.0 / local_size, speed, eta)
+                    try:
+                        sftp.remove(remote_zip)
+                    except IOError:
+                        pass
+                    sftp.rename(remote_part, remote_zip)
+                    # 服务器端解压：优先 unzip，缺失时用 python3 -m zipfile
+                    cmd = ("cd %s && (unzip -o %s -d %s || "
+                           "python3 -m zipfile -e %s %s)") % (
+                        shlex.quote(remote_dir), shlex.quote(remote_zip),
+                        shlex.quote(remote_dir), shlex.quote(remote_zip),
+                        shlex.quote(remote_dir))
+                    self._ssh_exec(client, cmd, timeout=180)
+                    try:
+                        sftp.remove(remote_zip)
+                    except IOError:
+                        pass
+                    self._sftp_progress(100, 0.0, 0, "上传并解压完成")
+                    return {"remote": remote_dir, "zip": remote_zip,
+                            "bytes": local_size, "attempts": attempt + 1}
+                except Exception as exc:
+                    last_err = exc
+                    if attempt < 2:
+                        wait = 2 ** attempt
+                        self.log_queue.put("[!] SFTP 第 %d 次失败：%s；%ds 后续传 .part\n"
+                                           % (attempt + 1, str(exc)[:180], wait))
+                        time.sleep(wait)
+                finally:
+                    if sftp is not None:
+                        try: sftp.close()
+                        except Exception: pass
+                    if client is not None:
+                        try: client.close()
+                        except Exception: pass
+            raise RuntimeError("SFTP 上传失败（已重试 3 次）：%s" % last_err)
+        finally:
+            self._sftp_progress(None, 0.0, 0, "")
+            try:
+                os.remove(archive)
+            except OSError:
+                pass
+
+    def _open_path(self, path):
+        try:
+            if platform.system() == "Windows":
+                os.startfile(path)
+            elif platform.system() == "Darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except Exception as exc:
+            messagebox.showwarning("打不开", "无法打开：\n%s" % exc)
 
     def _build_tab_about(self, tab):
         f = ctk.CTkFrame(tab, fg_color="transparent")
@@ -699,8 +1502,9 @@ class App(ctk.CTk):
         ctk.CTkLabel(f, text=(
             "· 内核：core.py（手写 region / NBT，无 anvil-parser）\n"
             "· 入口：gui.py 桌面端，app.py Streamlit，cli.py 命令行\n"
-            "· 桌面增强：增量差异 / GeoJSON / 本地 OSM / 多进程 / 灰度切片\n"
-            "· 网页控制台：demo/app.html（数据精算 + Blocks JSON + CLI）\n"
+            "· 桌面增强：智能地名 / PBF / 增量保护 / 多进程 / 灰度切片\n"
+            "· 生成后：卫星对比滑块 / 语音播报 / 队列持久化 / 代理管家\n"
+            "· 网页控制台：demo/app.html（联想搜索 + 200m 选区 + Data Console）\n"
             "· 版本：" + VERSION
         ), justify="left", font=("Microsoft YaHei UI", 10), text_color=DIM,
             anchor="w").pack(anchor="w", pady=(14, 0))
@@ -740,25 +1544,48 @@ class App(ctk.CTk):
         self.preview_frame.grid_rowconfigure(0, weight=1)
         self.preview_frame.grid_columnconfigure(0, weight=1)
 
-        self.preview_label = ctk.CTkLabel(self.preview_frame, text="等待生成...",
+        self.preview_tabs = ctk.CTkTabview(
+            self.preview_frame, fg_color=PANEL_2,
+            segmented_button_fg_color=CARD, segmented_button_selected_color=CYAN,
+            segmented_button_selected_hover_color=CYAN,
+            segmented_button_unselected_color=CARD, text_color=TEXT,
+            corner_radius=8, border_width=1, border_color="#1b2738")
+        self.preview_tabs.pack(fill="both", expand=True, padx=2, pady=2)
+        tab_2d = self.preview_tabs.add("2D 预览")
+        tab_time = self.preview_tabs.add("时光机")
+
+        self.preview_2d = ctk.CTkFrame(tab_2d, fg_color="transparent")
+        self.preview_2d.pack(fill="both", expand=True)
+        self.preview_2d.grid_rowconfigure(0, weight=1)
+        self.preview_2d.grid_columnconfigure(0, weight=1)
+
+        self.preview_label = ctk.CTkLabel(self.preview_2d, text="等待生成...",
                                           font=("Microsoft YaHei UI", 13), text_color=DIM)
         self.preview_label.grid(row=0, column=0)
 
-        self.actions = ctk.CTkFrame(self.preview_frame, fg_color="transparent")
-        self.actions.grid(row=1, column=0, pady=(0, 10))
-        self.btn_folder = ctk.CTkButton(self.actions, text="打开存档文件夹", width=130, height=30,
+        self.actions = ctk.CTkFrame(self.preview_2d, fg_color="transparent")
+        self.actions.grid(row=1, column=0, pady=(0, 4))
+        self.btn_folder = ctk.CTkButton(self.actions, text="打开存档", width=96, height=28,
                                         fg_color=CARD, hover_color="#1b2836",
                                         border_width=1, border_color="#233043",
                                         text_color=CYAN, command=self._open_folder)
-        self.btn_folder.pack(side="left", padx=4)
-        self.btn_game = ctk.CTkButton(self.actions, text="打开游戏", width=100, height=30,
+        self.btn_folder.pack(side="left", padx=3)
+        self.btn_game = ctk.CTkButton(self.actions, text="打开游戏", width=92, height=28,
                                       fg_color=CARD, hover_color="#1b2836",
                                       border_width=1, border_color="#233043",
                                       text_color=VIOLET, command=self._open_game)
-        self.btn_game.pack(side="left", padx=4)
+        self.btn_game.pack(side="left", padx=3)
+        self.btn_compare = ctk.CTkButton(
+            self.actions, text="🛰 卫星对比", width=108, height=28,
+            fg_color="#10212b", hover_color="#163441",
+            border_width=1, border_color="#1f5a69",
+            text_color=GREEN, command=lambda: self._open_comparison())
+        self.btn_compare.pack(side="left", padx=3)
+        ToolTip(self.btn_compare, "下载真实卫星图，与生成图重叠；中间线可拖动。")
         self.actions.grid_remove()
 
-        self.preview_frame.bind("<Configure>", self._on_preview_resize)
+        self._build_time_tab(tab_time)
+        self.preview_2d.bind("<Configure>", self._on_preview_resize)
 
     def _build_queue_panel(self, parent):
         """右侧批量任务列表：CTkScrollableFrame，失败时降级为普通 Frame。"""
@@ -798,6 +1625,105 @@ class App(ctk.CTk):
 
         self._refresh_queue()
 
+    def _build_time_tab(self, tab):
+        f = ctk.CTkFrame(tab, fg_color="transparent")
+        f.pack(fill="both", expand=True, padx=2, pady=2)
+        head = ctk.CTkFrame(f, fg_color="transparent")
+        head.pack(fill="x")
+        ctk.CTkLabel(head, text="存档时光机", font=("Microsoft YaHei UI", 11, "bold"),
+                     text_color=CYAN).pack(side="left")
+        ctk.CTkButton(head, text="刷新", width=48, height=22, fg_color=CARD,
+                      hover_color="#1b2836", border_width=1, border_color="#233043",
+                      text_color=DIM, font=("Microsoft YaHei UI", 9),
+                      command=self._refresh_backups).pack(side="right")
+        self.lbl_backup_world = ctk.CTkLabel(
+            f, text="尚无备份目录", font=("Consolas", 8), text_color=DIM,
+            anchor="w", wraplength=620)
+        self.lbl_backup_world.pack(fill="x", pady=(1, 2))
+        try:
+            self.backup_scroll = ctk.CTkScrollableFrame(
+                f, fg_color="transparent", corner_radius=6,
+                scrollbar_button_color="#243448",
+                scrollbar_button_hover_color="#315068")
+        except Exception:
+            self.backup_scroll = ctk.CTkFrame(f, fg_color="transparent")
+        self.backup_scroll.pack(fill="both", expand=True)
+        self._selected_backup = None
+        self.btn_rollback = ctk.CTkButton(
+            f, text="回滚到选中备份", height=26, fg_color="#2a1c22",
+            hover_color="#3a252c", text_color="#ffb648",
+            font=("Microsoft YaHei UI", 9), command=self._rollback_selected)
+        self.btn_rollback.pack(fill="x", pady=(3, 0))
+        self._refresh_backups()
+
+    def _time_world_dir(self):
+        world = self.last_world_dir
+        if not world:
+            raw = self.v_save.get().strip() if hasattr(self, "v_save") else ""
+            world = os.path.abspath(os.path.expanduser(raw)) if raw else ""
+        return world
+
+    def _refresh_backups(self):
+        if not hasattr(self, "backup_scroll"):
+            return
+        world = self._time_world_dir()
+        self.lbl_backup_world.configure(
+            text=("世界：%s" % world) if world else "先生成一个世界，再查看备份")
+        for child in self.backup_scroll.winfo_children():
+            child.destroy()
+        self._selected_backup = None
+        self.btn_rollback.configure(state="disabled", text="回滚到选中备份")
+        if not world:
+            ctk.CTkLabel(self.backup_scroll, text="还没有可回滚的世界。",
+                         text_color=DIM, font=("Microsoft YaHei UI", 9)).pack(
+                             anchor="w", padx=6, pady=8)
+            return
+        try:
+            items = core.list_backups(world)
+        except Exception:
+            items = []
+        if not items:
+            ctk.CTkLabel(self.backup_scroll,
+                         text="没有备份。开启“时光机备份”后，每次覆盖 region 会自动留档。",
+                         text_color=DIM, font=("Microsoft YaHei UI", 9),
+                         wraplength=540, justify="left").pack(anchor="w", padx=6, pady=8)
+            return
+        for item in items:
+            stamp = time.strftime("%m-%d %H:%M:%S", time.localtime(item["mtime"]))
+            size = item["size"] / (1024.0 * 1024.0)
+            btn = ctk.CTkButton(
+                self.backup_scroll,
+                text="%s    %.1f MB    %s" % (stamp, size, item["name"]),
+                anchor="w", height=27, fg_color=CARD, hover_color="#162335",
+                text_color=TEXT, font=("Consolas", 9),
+                command=lambda p=item["path"]: self._select_backup(p))
+            btn.pack(fill="x", padx=3, pady=1)
+
+    def _select_backup(self, path):
+        self._selected_backup = path
+        self.btn_rollback.configure(
+            state="normal", text="回滚到选中备份 · %s" % os.path.basename(path)[-15:])
+
+    def _rollback_selected(self):
+        path = self._selected_backup
+        if not path:
+            return
+        world = self._time_world_dir()
+        if not world:
+            return
+        if not messagebox.askyesno(
+                "回滚存档",
+                "将用以下备份覆盖当前 region：\n%s\n\n建议先退出 Minecraft 服务器/游戏，继续吗？"
+                % os.path.basename(path)):
+            return
+        try:
+            target = core.restore_backup(world, path)
+            self._append_log("[+] 时光机回滚完成：%s\n" % target)
+            self._refresh_backups()
+            messagebox.showinfo("回滚完成", "已恢复到：\n%s" % target)
+        except Exception as exc:
+            messagebox.showerror("回滚失败", str(exc))
+
     # ------------------------------------------------------------ 配置 ↔ 界面
 
     def _load_into_ui(self):
@@ -814,6 +1740,20 @@ class App(ctk.CTk):
         self.v_metro.set(bool(c.get("metro_on", True)))
         self.v_tree.set(bool(c.get("tree_on", True)))
         self.v_incremental.set(bool(c.get("incremental", False)))
+        if hasattr(self, "v_proxy"):
+            self.v_proxy.set(c.get("proxy") or "")
+        if hasattr(self, "v_sftp_host"):
+            self.v_sftp_host.set(c.get("sftp_host") or "")
+            self.v_sftp_port.set(str(c.get("sftp_port") or "22"))
+            self.v_sftp_user.set(c.get("sftp_user") or "root")
+            self.v_sftp_password.set(c.get("sftp_password") or "")
+            self.v_sftp_key.set(c.get("sftp_key") or "")
+            self.v_sftp_remote.set(c.get("sftp_remote_dir") or "/root/server/world")
+            self.v_sftp_auto.set(bool(c.get("sftp_auto", False)))
+        if hasattr(self, "v_backup"):
+            self.v_backup.set(bool(c.get("backup_on", True)))
+        if hasattr(self, "v_biome"):
+            self.v_biome.set(bool(c.get("biome_on", True)))
         self.v_geojson.set(c.get("geojson_path") or "")
         self.v_local_osm.set(c.get("local_osm_path") or "")
         self.v_palette.set(c.get("palette_path") or "")
@@ -839,6 +1779,17 @@ class App(ctk.CTk):
             "metro_on": bool(self.v_metro.get()),
             "tree_on": bool(self.v_tree.get()),
             "incremental": bool(self.v_incremental.get()),
+            "incremental_overwrite": False,
+            "proxy": self.v_proxy.get().strip() if hasattr(self, "v_proxy") else "",
+            "backup_on": bool(self.v_backup.get()) if hasattr(self, "v_backup") else True,
+            "biome_on": bool(self.v_biome.get()) if hasattr(self, "v_biome") else True,
+            "sftp_host": self.v_sftp_host.get().strip() if hasattr(self, "v_sftp_host") else "",
+            "sftp_port": self.v_sftp_port.get().strip() if hasattr(self, "v_sftp_port") else "22",
+            "sftp_user": self.v_sftp_user.get().strip() if hasattr(self, "v_sftp_user") else "root",
+            "sftp_password": self.v_sftp_password.get() if hasattr(self, "v_sftp_password") else "",
+            "sftp_key": self.v_sftp_key.get().strip() if hasattr(self, "v_sftp_key") else "",
+            "sftp_remote_dir": self.v_sftp_remote.get().strip() if hasattr(self, "v_sftp_remote") else "",
+            "sftp_auto": bool(self.v_sftp_auto.get()) if hasattr(self, "v_sftp_auto") else False,
             "geojson_path": self.v_geojson.get().strip(),
             "local_osm_path": self.v_local_osm.get().strip(),
             "palette_path": self.v_palette.get().strip(),
@@ -873,7 +1824,8 @@ class App(ctk.CTk):
     def _browse_local_osm(self):
         path = filedialog.askopenfilename(
             title="选择本地 OSM 数据",
-            filetypes=[("OSM / JSON", "*.osm *.xml *.json"), ("所有文件", "*.*")])
+            filetypes=[("OSM / PBF / JSON", "*.osm *.xml *.pbf *.json"),
+                       ("所有文件", "*.*")])
         if path:
             self.v_local_osm.set(path)
 
@@ -962,7 +1914,8 @@ class App(ctk.CTk):
         if cfg.get("incremental"):
             tags.append("增量")
         if cfg.get("local_osm_path"):
-            tags.append("本地OSM")
+            tags.append("本地PBF" if str(cfg.get("local_osm_path", "")).lower().endswith(".pbf")
+                        else "本地OSM")
         elif cfg.get("geojson_path"):
             tags.append("GeoJSON")
         if cfg.get("palette_path"):
@@ -1139,6 +2092,7 @@ class App(ctk.CTk):
         self.cfgm.save(self.cfg)
         self.busy = True
         self.failed_tasks = 0
+        self._voice_done = False
         self.total_tasks = len(tasks)
         self.current_task = 0
         self.task_states = ["pending"] * self.total_tasks
@@ -1185,7 +2139,7 @@ class App(ctk.CTk):
                 float(cfg["north"]), float(cfg["east"]))
         save_path = os.path.abspath(os.path.expanduser(cfg["save_path"]))
         callback = lambda msg: self.log_queue.put("[任务 %d/%d] %s" % (idx, total, msg))
-        return core.generate_world(
+        result = core.generate_world(
             bbox, save_path, callback,
             map_size=int(cfg["map_size"]),
             heightmap_path=cfg["heightmap_path"] or None,
@@ -1198,6 +2152,8 @@ class App(ctk.CTk):
             metro_on=cfg["metro_on"],
             schematic=cfg["schematic"],
             incremental=cfg.get("incremental", False),
+            incremental_overwrite=bool(cfg.get("incremental_overwrite", False)),
+            proxy=cfg.get("proxy") or None,
             custom_geojson_path=cfg.get("geojson_path") or None,
             local_osm_path=cfg.get("local_osm_path") or None,
             palette_path=cfg.get("palette_path") or None,
@@ -1206,7 +2162,18 @@ class App(ctk.CTk):
             road_on=True,
             water_on=True,
             run_verify=True,
+            backup_on=bool(cfg.get("backup_on", True)),
+            biome_on=bool(cfg.get("biome_on", True)),
         )
+        if cfg.get("sftp_auto"):
+            self.log_queue.put("[>] SFTP：开始上传 region 到 %s\n"
+                               % cfg.get("sftp_remote_dir"))
+            try:
+                result["sftp"] = self._sftp_upload(cfg, result)
+            except Exception as exc:
+                result["sftp_error"] = str(exc)
+                self.log_queue.put("[!] SFTP 上传失败（本地存档不受影响）：%s\n" % exc)
+        return result
 
     # ------------------------------------------------------------ 队列轮询
 
@@ -1229,6 +2196,8 @@ class App(ctk.CTk):
                     self._on_task_error(payload)
                 elif kind == "__all_done__":
                     self._on_all_done(payload)
+                elif kind == "__sftp_progress__":
+                    self._on_sftp_progress(payload)
                 continue
 
             self._append_log(str(item) + "\n")
@@ -1334,7 +2303,14 @@ class App(ctk.CTk):
         except Exception:
             pass
         self.actions.grid()
+        self._refresh_backups()
+        cfg = dict(self.tasks[idx - 1]) if 0 <= idx - 1 < len(self.tasks) else None
+        if cfg:
+            self.last_cfg = cfg
+            self.last_world_dir = world_dir
         self._append_log("\n[✓] 任务 %d/%d 完成：%s\n" % (idx, total, world_dir))
+        if world_dir and os.path.exists(os.path.join(world_dir, "preview.png")):
+            self.after(600, lambda: self._open_comparison(world_dir, cfg))
 
     def _on_task_error(self, payload):
         idx, total, trace = payload
@@ -1364,6 +2340,7 @@ class App(ctk.CTk):
         self._append_log("\n[✓] 队列结束：成功 %d / %d，失败 %d\n" % (ok, total, self.failed_tasks))
         if self.failed_tasks:
             self._append_log("[!] 失败任务的堆栈已写入 crash_log.txt，请查看日志。\n")
+        self._announce_done(ok, total)
 
     def _show_error_dialog(self, title, message):
         """红色错误弹窗：优先 CTkMessagebox，未安装则用同色系 Toplevel 兜底。"""
@@ -1398,8 +2375,9 @@ class App(ctk.CTk):
 
     def _apply_preview_image(self, img):
         """把 PIL 图缩放到 preview_frame 并替换旧 CTkImage，先断引用再 GC。"""
-        w = max(self.preview_frame.winfo_width() - 24, 120)
-        h = max(self.preview_frame.winfo_height() - 60, 90)
+        host = getattr(self, "preview_2d", self.preview_frame)
+        w = max(host.winfo_width() - 24, 120)
+        h = max(host.winfo_height() - 58, 80)
         img.thumbnail((w, h), Image.LANCZOS)
         self.preview_image = None
         gc.collect()
@@ -1461,6 +2439,123 @@ class App(ctk.CTk):
                 subprocess.Popen(["xdg-open", "minecraft://"])
         except Exception:
             messagebox.showinfo("未找到启动器", "系统里没有注册 minecraft:// 协议，请手动打开启动器。")
+
+    # ------------------------------------------------------------ 卫星对比 / 语音播报
+
+    def _open_comparison(self, world_dir=None, cfg=None):
+        world_dir = world_dir or self.last_world_dir
+        cfg = cfg or self.last_cfg
+        if not world_dir:
+            messagebox.showinfo("还没有结果", "先生成一个世界，再打开卫星对比。")
+            return
+        preview = os.path.join(world_dir, "preview.png")
+        if not os.path.exists(preview):
+            messagebox.showinfo("还没有预览", "这个目录里没有 preview.png，先生成一次世界。")
+            return
+        if self._compare_win is not None and self._compare_win.winfo_exists():
+            try:
+                self._compare_win.destroy()
+            except Exception:
+                pass
+            self._compare_win = None
+        sat = os.path.join(world_dir, "satellite.png")
+        if os.path.exists(sat) and os.path.getsize(sat) > 512:
+            self._show_comparison(preview, sat)
+            return
+        if self._compare_loading:
+            return
+        if not cfg:
+            messagebox.showinfo("缺少坐标", "没有找到该任务的 bbox，无法下载卫星图。")
+            return
+        self._compare_loading = True
+        self._append_log("[>] 正在下载真实卫星底图…\n")
+        bbox = (float(cfg["south"]), float(cfg["west"]),
+                float(cfg["north"]), float(cfg["east"]))
+
+        def worker():
+            err = ""
+            try:
+                core.fetch_satellite_image(
+                    bbox, sat, size=768,
+                    emit=lambda msg: self.log_queue.put(msg))
+            except Exception as exc:
+                err = "%s: %s" % (type(exc).__name__, str(exc)[:180])
+            self.after(0, lambda: self._finish_comparison(preview, sat, err))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_comparison(self, preview, sat, err=""):
+        self._compare_loading = False
+        if err:
+            self._append_log("[!] 卫星底图下载失败：%s\n" % err)
+            self._append_log("[i] 生成图仍在 %s；可稍后重试卫星对比。\n" % preview)
+            return
+        if not os.path.exists(sat):
+            return
+        self._show_comparison(preview, sat)
+
+    def _show_comparison(self, preview, sat):
+        try:
+            self._compare_win = ComparisonViewer(self, preview, sat, "卫星对比 · 生成图 / 真实底图")
+            self._compare_win.after(30, self._compare_win.lift)
+        except Exception as exc:
+            self._append_log("[!] 对比窗打开失败：%s\n" % exc)
+
+    def _speak_text(self, text):
+        """优先 pyttsx3；没装时回退 Windows SAPI / macOS say / Linux espeak。"""
+        def worker():
+            try:
+                import pyttsx3
+                engine = pyttsx3.init()
+                engine.say(str(text))
+                engine.runAndWait()
+                try:
+                    engine.stop()
+                except Exception:
+                    pass
+                return
+            except Exception:
+                pass
+            try:
+                if platform.system() == "Windows":
+                    safe = str(text).replace("'", "''")
+                    cmd = ("Add-Type -AssemblyName System.Speech; "
+                           "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                           "$s.Speak('%s')" % safe)
+                    subprocess.run(["powershell", "-NoProfile", "-Command", cmd],
+                                   timeout=20, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+                elif platform.system() == "Darwin":
+                    subprocess.run(["say", str(text)], timeout=20,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    subprocess.run(["espeak", str(text)], timeout=20,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _announce_done(self, ok, total):
+        if self._voice_done:
+            return
+        self._voice_done = True
+        if ok >= total:
+            msg = "报告老板，地图已生成完毕"
+        else:
+            msg = "报告老板，地图任务结束，成功%d个，失败%d个" % (ok, total - ok)
+        self._speak_text(msg)
+        if ok >= total:
+            self.after(900, self._ask_launch_game)
+
+    def _ask_launch_game(self):
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        if messagebox.askyesno("地图生成完毕",
+                               "报告老板，地图已生成完毕。\n\n是否立即启动 Minecraft？"):
+            self._open_game()
 
     # ------------------------------------------------------------ 检查更新
 
