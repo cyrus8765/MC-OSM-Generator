@@ -1,0 +1,1159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<title>MC-OSM Studio · 数据精算</title>
+<link rel="stylesheet" href="https://fastly.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{
+  --bg:#07090c;
+  --bg-2:#0a0d11;
+  --panel:rgba(13,17,22,.88);
+  --panel-2:rgba(18,23,29,.94);
+  --line:rgba(122,158,168,.18);
+  --line-hot:rgba(122,178,190,.55);
+  --cy:#6fa9b5;
+  --cy-2:#8fc3cc;
+  --txt:#c9d4da;
+  --dim:#7b8a91;
+  --ok:#7fbf9a;
+  --warn:#c9a86a;
+  --bad:#c47f7f;
+  --r:14px;
+  --dock-h:60px;
+  --safe-b:env(safe-area-inset-bottom, 0px);
+  --safe-t:env(safe-area-inset-top, 0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{
+  margin:0;background:var(--bg);color:var(--txt);
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Noto Sans SC",system-ui,sans-serif;
+  overflow:hidden;overscroll-behavior:none;
+}
+/* ---------- 背景 ---------- */
+#bg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+#bg .sky{
+  position:absolute;inset:-10%;
+  background:
+    radial-gradient(55% 40% at 50% 108%, rgba(111,169,181,.10), transparent 70%),
+    radial-gradient(80% 60% at 85% 0%, rgba(70,98,112,.12), transparent 72%),
+    linear-gradient(180deg,#080a0d 0%,#090c10 50%,#06080b 100%);
+}
+#bg .grid{
+  position:absolute;inset:0;opacity:.20;
+  background-image:
+    linear-gradient(rgba(122,158,168,.10) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(122,158,168,.10) 1px, transparent 1px);
+  background-size:48px 48px;
+  mask-image:radial-gradient(120% 90% at 50% 55%, #000 15%, transparent 80%);
+}
+/* ---------- 顶栏 ---------- */
+#top{
+  position:fixed;top:0;left:0;right:0;z-index:30;
+  padding:calc(var(--safe-t) + 9px) 13px 12px;
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  background:linear-gradient(180deg, rgba(7,9,12,.92), rgba(7,9,12,0));
+  pointer-events:none;
+}
+#top .brand{display:flex;align-items:center;gap:9px;pointer-events:auto}
+#top .mark{
+  width:24px;height:24px;border:1px solid var(--line-hot);border-radius:7px;position:relative;
+  box-shadow:inset 0 0 10px rgba(111,169,181,.10);
+}
+#top .mark::before,#top .mark::after{content:"";position:absolute;background:var(--cy);opacity:.8}
+#top .mark::before{left:5px;right:5px;top:11px;height:1px}
+#top .mark::after{top:5px;bottom:5px;left:11px;width:1px}
+#top h1{
+  margin:0;font-size:14px;letter-spacing:.15em;font-weight:700;color:#d7e2e6;
+}
+#top h1 small{display:block;font-size:8px;letter-spacing:.30em;color:var(--dim);font-weight:500;margin-top:1px}
+#top .meta{display:flex;align-items:center;gap:7px;pointer-events:auto}
+.pill{
+  font-size:10px;letter-spacing:.08em;color:#a9c3ca;border:1px solid var(--line);
+  background:rgba(13,19,24,.72);border-radius:999px;padding:4px 8px;display:flex;align-items:center;gap:6px;
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+}
+.pill i{width:5px;height:5px;border-radius:50%;background:var(--ok)}
+#clock{font-variant-numeric:tabular-nums;color:#aebec4}
+/* ---------- 地图 ---------- */
+#stage{position:fixed;inset:0;z-index:1}
+#map{position:absolute;inset:0;background:#0d1216}
+.leaflet-container{background:#0a0e12;font-family:inherit}
+.leaflet-control-attribution{
+  background:rgba(7,9,12,.72)!important;color:#6d7c83!important;font-size:9px!important;
+  padding:2px 5px!important;border-radius:4px 0 0 0;
+}
+.leaflet-control-attribution a{color:#8aa3aa!important}
+#mapShade{position:absolute;inset:0;z-index:450;pointer-events:none;background:rgba(5,9,13,.38);display:block}
+body[data-base="hot"] #mapShade,body[data-base="sat"] #mapShade{display:none}
+/* 地图上的选框 */
+.leaflet-interactive{outline:none}
+/* ---------- 地图悬浮按钮 ---------- */
+#fabs{
+  position:fixed;z-index:34;right:11px;
+  top:calc(var(--safe-t) + 62px);
+  display:flex;flex-direction:column;gap:8px;
+}
+.fab{
+  width:42px;height:42px;border-radius:12px;border:1px solid var(--line);
+  background:rgba(13,18,23,.82);color:#b7cbd1;
+  display:grid;place-items:center;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  box-shadow:0 8px 22px rgba(0,0,0,.42);
+}
+.fab svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.5}
+.fab:active{background:rgba(22,30,37,.95)}
+.fab.active{color:#dff1f4;border-color:var(--line-hot);box-shadow:0 0 0 1px rgba(143,195,204,.18),0 8px 22px rgba(0,0,0,.45)}
+/* ---------- 底部浮层 ---------- */
+#sheet{
+  position:fixed;z-index:25;left:9px;right:9px;
+  bottom:calc(var(--dock-h) + var(--safe-b) + 16px);
+  height:30vh;height:30dvh;max-height:70vh;max-height:70dvh;
+  display:flex;flex-direction:column;
+  border:1px solid var(--line);border-radius:var(--r);
+  background:var(--panel);
+  backdrop-filter:blur(18px) saturate(120%);-webkit-backdrop-filter:blur(18px) saturate(120%);
+  box-shadow:0 18px 46px rgba(0,0,0,.55), inset 0 0 0 1px rgba(255,255,255,.025);
+  overflow:hidden;
+  transition:opacity .25s;
+}
+#sheet.dragging{transition:none}
+#gripWrap{padding:7px 0 4px;flex:0 0 auto;touch-action:none;cursor:ns-resize}
+.grip{width:36px;height:3px;border-radius:99px;background:rgba(143,170,177,.38);margin:0 auto}
+#sheet .sheetScroll{
+  flex:1;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  padding:2px 13px 14px;
+}
+#sheet h2{
+  margin:2px 0 10px;font-size:11px;letter-spacing:.20em;color:#9db9bf;font-weight:700;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+#sheet h2 span{color:var(--dim);letter-spacing:.04em;font-weight:500;font-size:10px;max-width:60%;text-align:right}
+.panel{display:none}
+.panel.on{display:block}
+/* 搜索 */
+.searchbar{display:flex;gap:7px;margin-bottom:10px}
+.searchbar input{flex:1;min-width:0}
+input[type=text],input[type=number],input[type=url],select{
+  width:100%;padding:10px 11px;border-radius:9px;color:var(--txt);
+  background:rgba(6,10,14,.74);border:1px solid rgba(122,158,168,.20);
+  font-size:13px;outline:none;transition:border-color .2s, box-shadow .2s;
+  appearance:none;
+}
+input:focus,select:focus{border-color:var(--line-hot);box-shadow:0 0 0 3px rgba(111,169,181,.08)}
+input::placeholder{color:#5f6d73}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  padding:10px 13px;border-radius:9px;font-size:12px;letter-spacing:.05em;
+  border:1px solid var(--line);background:rgba(17,23,29,.9);color:#c6d8dd;cursor:pointer;
+  white-space:nowrap;
+}
+.btn:active{background:rgba(26,34,41,.95)}
+.btn.primary{
+  border-color:rgba(122,178,190,.50);color:#e6f2f4;font-weight:700;
+  background:linear-gradient(180deg,rgba(47,70,78,.95),rgba(33,48,55,.95));
+}
+.btn.ghost{background:rgba(12,17,21,.55)}
+.btn[disabled]{opacity:.42;cursor:not-allowed}
+.btn-row{display:flex;gap:7px;margin-top:10px}
+.btn-row .btn{flex:1}
+/* 指标 */
+.metrics{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin-bottom:9px}
+.metric{
+  border:1px solid var(--line);background:rgba(9,13,17,.6);
+  border-radius:10px;padding:9px 9px 8px;min-width:0;
+}
+.metric span{display:block;font-size:9.5px;letter-spacing:.10em;color:var(--dim);margin-bottom:5px}
+.metric b{display:block;font-size:15px;line-height:1.15;color:#cfe4e8;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.metric small{display:block;font-size:9px;color:#6f7f86;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 比例尺 */
+.scaleBox{border:1px solid var(--line);border-radius:10px;padding:9px 10px 10px;background:rgba(9,13,17,.48);margin-bottom:8px}
+.scaleTop{display:flex;align-items:baseline;justify-content:space-between;font-size:10px;color:var(--dim);letter-spacing:.08em}
+.scaleTop b{font-size:12px;color:#c3dbe0;font-weight:600;font-variant-numeric:tabular-nums}
+.scaleTop b i{font-style:normal;font-size:15px;color:#dff1f4}
+#scaleRange{
+  -webkit-appearance:none;appearance:none;width:100%;height:22px;background:transparent;margin:5px 0 0;
+}
+#scaleRange::-webkit-slider-runnable-track{
+  height:4px;border-radius:99px;background:linear-gradient(90deg,#24363c,#3f5b63);
+  border:1px solid rgba(122,158,168,.18);
+}
+#scaleRange::-webkit-slider-thumb{
+  -webkit-appearance:none;width:16px;height:16px;border-radius:50%;margin-top:-7px;
+  background:#b9d7dc;border:2px solid #10171b;box-shadow:0 0 0 1px rgba(122,178,190,.45);
+}
+.scaleQuick{display:flex;align-items:center;gap:5px;margin-top:6px}
+.scaleQuick button{
+  border:1px solid var(--line);background:rgba(15,21,26,.8);color:#93a7ae;
+  font-size:10px;border-radius:99px;padding:4px 8px;
+}
+.scaleQuick button.on{color:#d9edf0;border-color:var(--line-hot)}
+.scaleQuick input{width:72px;margin-left:auto;padding:6px 8px;font-size:11.5px;text-align:right}
+/* 数据行 */
+.kv{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px dashed rgba(122,158,168,.10);font-size:11.5px}
+.kv:last-child{border-bottom:0}
+.kv span{color:var(--dim);flex:0 0 auto;padding-top:1px}
+.kv b{color:#c6dde1;font-weight:600;text-align:right;font-variant-numeric:tabular-nums;line-height:1.45;word-break:break-all;white-space:pre-line}
+.hint{font-size:10px;line-height:1.6;color:#6e7d84;margin:8px 0 0}
+.hint.warn{color:#c9a86a}
+/* 明细表 */
+.kv.big{padding:9px 0}
+.kv.big b{font-size:13px}
+.grid4{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:9px}
+.grid4 label{font-size:9.5px;color:var(--dim);letter-spacing:.08em;display:flex;flex-direction:column;gap:4px}
+.grid4 input{padding:8px 9px;font-size:12px}
+/* 参数 */
+.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0 4px}
+.seg button{
+  border:1px solid var(--line);background:rgba(13,18,23,.7);color:#91a5ab;
+  padding:9px 4px;border-radius:9px;font-size:11px;
+}
+.seg button.on{color:#e2f0f2;border-color:var(--line-hot);background:rgba(37,52,59,.72)}
+/* 导出占位 */
+.exp{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 0;border-bottom:1px dashed rgba(122,158,168,.10)}
+.exp .k{font-size:12px;color:#c3d5da}
+.exp .k small{display:block;font-size:9.5px;color:var(--dim);margin-top:2px;letter-spacing:.04em}
+.exp .tag{font-size:9px;color:#7e8f96;border:1px solid var(--line);border-radius:99px;padding:3px 7px;white-space:nowrap}
+/* ---------- Dock ---------- */
+#dock{
+  position:fixed;z-index:40;left:50%;transform:translateX(-50%);
+  bottom:calc(6px + var(--safe-b));
+  width:min(440px, calc(100% - 16px));
+  height:var(--dock-h);
+  display:grid;grid-template-columns:repeat(4,1fr);
+  border-radius:16px;border:1px solid var(--line);
+  background:rgba(11,15,19,.90);
+  backdrop-filter:blur(20px) saturate(120%);-webkit-backdrop-filter:blur(20px) saturate(120%);
+  box-shadow:0 12px 32px rgba(0,0,0,.58), inset 0 0 0 1px rgba(255,255,255,.02);
+  overflow:hidden;
+}
+#dock::before{
+  content:"";position:absolute;left:22%;right:22%;top:0;height:1px;
+  background:linear-gradient(90deg,transparent,rgba(143,195,204,.50),transparent);
+}
+#dock button{
+  appearance:none;border:0;background:transparent;color:#75868d;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  font-size:9.5px;letter-spacing:.06em;cursor:pointer;transition:color .18s;
+  position:relative;padding:0;
+}
+#dock button svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.5}
+#dock button.active{color:#bfe0e6}
+#dock button.active::after{
+  content:"";position:absolute;top:5px;width:18px;height:1.5px;border-radius:99px;
+  background:var(--cy-2);
+}
+/* ---------- Toast ---------- */
+#toast{
+  position:fixed;left:50%;z-index:60;transform:translateX(-50%) translateY(6px);
+  bottom:calc(var(--dock-h) + var(--safe-b) + 26px);
+  max-width:82vw;padding:9px 13px;border-radius:9px;font-size:11.5px;line-height:1.5;text-align:center;
+  background:rgba(16,22,27,.94);border:1px solid var(--line);color:#c8dbe0;
+  opacity:0;pointer-events:none;transition:opacity .2s, transform .2s;
+}
+#toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+/* ---------- 桌面 ---------- */
+@media (min-width:900px){
+  :root{--dock-h:0px}
+  #dock{
+    left:auto;right:22px;top:50%;bottom:auto;transform:translateY(-50%);
+    width:78px;height:auto;grid-template-columns:1fr;gap:2px;padding:8px 6px;border-radius:15px;
+  }
+  #dock button{padding:11px 0}
+  #dock button.active::after{top:auto;bottom:5px;width:16px}
+  #fabs{right:112px;top:calc(var(--safe-t) + 70px)}
+  #sheet{
+    left:20px;right:auto;bottom:20px;top:96px;width:390px;
+    height:auto;max-height:none;
+  }
+  #sheet .sheetScroll{padding-bottom:16px}
+  #gripWrap{cursor:default}
+}
+@media (max-width:420px){
+  .metrics{grid-template-columns:1fr 1fr 1fr;gap:6px}
+  .metric b{font-size:13.5px}
+  .metric{padding:8px 7px}
+}
+</style>
+</head>
+<body>
+
+<div id="bg"><div class="sky"></div><div class="grid"></div></div>
+
+<header id="top">
+  <div class="brand">
+    <div class="mark"></div>
+    <h1>MC-OSM STUDIO<small>SITE INSPECTOR</small></h1>
+  </div>
+  <div class="meta">
+    <div class="pill"><i></i><span id="backend">WGS84</span></div>
+    <div class="pill" id="clock">--:--</div>
+  </div>
+</header>
+
+<main id="stage"><div id="map"><div id="mapShade"></div></div></main>
+
+<div id="fabs">
+  <button class="fab" id="locFab" title="定位到我的位置">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3.4M12 18.6V22M2 12h3.4M18.6 12H22"/></svg>
+  </button>
+  <button class="fab" id="pickFab" title="框选区域">
+    <svg viewBox="0 0 24 24"><path d="M7 3H4.5A1.5 1.5 0 0 0 3 4.5V7M17 3h2.5A1.5 1.5 0 0 1 21 4.5V7M21 17v2.5a1.5 1.5 0 0 1-1.5 1.5H17M7 21H4.5A1.5 1.5 0 0 1 3 19.5V17"/><path d="M8 8h8v8H8z" stroke-dasharray="2 2"/></svg>
+  </button>
+</div>
+
+<aside id="sheet">
+  <div id="gripWrap"><div class="grip"></div></div>
+  <div class="sheetScroll">
+
+    <!-- 地图 / 精算 -->
+    <section class="panel on" data-panel="map">
+      <h2>DATA INSPECTOR<span id="placeTag">鞍山 · 默认选区</span></h2>
+
+      <div class="searchbar">
+        <input id="q" type="text" placeholder="搜索地名 / 地址，如 鞍山 上海外滩 Zurich" autocomplete="off">
+        <button class="btn" id="searchGo">搜索</button>
+      </div>
+
+      <div class="metrics">
+        <div class="metric"><span>真实面积</span><b data-k="area">—</b><small data-k="geosize">—</small></div>
+        <div class="metric"><span>网格 X×Z</span><b data-k="grid">—</b><small data-k="cols">—</small></div>
+        <div class="metric"><span>区块 Chunk</span><b data-k="chunks">—</b><small data-k="chunkTotal">—</small></div>
+      </div>
+
+      <div class="scaleBox">
+        <div class="scaleTop"><span>比例尺</span><b><i data-k="scale">1.00</i> m / 格</b></div>
+        <input id="scaleRange" type="range" min="0" max="100" step="1" value="50">
+        <div class="scaleQuick">
+          <button data-scale="1">1 m</button>
+          <button data-scale="2">2 m</button>
+          <button data-scale="5">5 m</button>
+          <input id="scaleNum" type="number" min="0.1" max="50" step="0.1" value="1.0" aria-label="每格米数">
+        </div>
+      </div>
+
+      <div class="kv"><span>MC 边界</span><b data-k="bounds">—</b></div>
+      <div class="kv"><span>预计地形方块</span><b data-k="blocks">—</b></div>
+      <div class="kv"><span>满 6 层上限</span><b data-k="blocksMax">—</b></div>
+      <div class="kv"><span>建议 --size</span><b data-k="size">—</b></div>
+      <p class="hint" data-k="warn"></p>
+
+      <div class="btn-row">
+        <button class="btn primary" id="pickBtn">框选区域</button>
+        <button class="btn ghost" id="fitBtn">回到选区</button>
+      </div>
+      <p class="hint">拖动地图画框；双指缩放地图。数据按 WGS84 十进制度计算，1 格 = 1 个方块。</p>
+    </section>
+
+    <!-- 参数 -->
+    <section class="panel" data-panel="param">
+      <h2>MAP SETTINGS<span>底图与坐标</span></h2>
+      <div class="kv"><span>底图源</span><b id="baseLabel">OSM 暗色</b></div>
+      <div class="seg" id="baseSeg">
+        <button data-base="dark" class="on">暗色</button>
+        <button data-base="hot">OSM</button>
+        <button data-base="sat">卫星</button>
+      </div>
+      <p class="hint">所有底图均按 WGS84 球面墨卡托显示。切换底图不改变选区坐标，也不会做 GCJ-02 偏移。</p>
+      <div class="kv"><span>坐标参考</span><b>WGS84 / EPSG:4326</b></div>
+      <div class="kv"><span>面积算法</span><b>球面近似 · 纬向余弦</b></div>
+      <div class="kv"><span>Chunk 规则</span><b>16 × 16 方块</b></div>
+      <div class="kv"><span>方块总量估算</span><b>柱数 × 6 格高</b></div>
+      <p class="hint">生成参数（建筑 / 道路 / 水系 / DEM）在第三步导出时一并接入 core.py。</p>
+    </section>
+
+    <!-- 精算明细 -->
+    <section class="panel" data-panel="data">
+      <h2>SELECTION MATH<span>实时计算</span></h2>
+      <div class="kv big"><span>真实面积</span><b data-k="area">—</b></div>
+      <div class="kv"><span>实际宽 × 高</span><b data-k="geosize">—</b></div>
+      <div class="kv"><span>生成网格</span><b data-k="grid">—</b></div>
+      <div class="kv"><span>方块柱数</span><b data-k="cols">—</b></div>
+      <div class="kv"><span>预计地形方块</span><b data-k="blocks">—</b></div>
+      <div class="kv"><span>满 6 层上限</span><b data-k="blocksMax">—</b></div>
+      <div class="kv"><span>区块数量</span><b data-k="chunks">—</b></div>
+      <div class="kv"><span>MC 边界</span><b data-k="bounds">—</b></div>
+      <div class="kv"><span>建议 --size</span><b data-k="size">—</b></div>
+      <div class="kv"><span>选中范围</span><b data-k="bbox">—</b></div>
+
+      <h2 style="margin-top:14px">MANUAL BBOX<span>十进制度</span></h2>
+      <div class="grid4">
+        <label>south<input id="inS" type="number" step="0.00001"></label>
+        <label>north<input id="inN" type="number" step="0.00001"></label>
+        <label>west<input id="inW" type="number" step="0.00001"></label>
+        <label>east<input id="inE" type="number" step="0.00001"></label>
+      </div>
+      <div class="btn-row">
+        <button class="btn primary" id="applyBBox">应用边界</button>
+        <button class="btn ghost" id="copyBBox">复制坐标</button>
+      </div>
+      <p class="hint">粘贴的坐标会按 south / north / west / east 归一化；north 必须大于 south。</p>
+    </section>
+
+    <!-- 导出 -->
+    <section class="panel" data-panel="export">
+      <h2>EXPORT<span>Blocks JSON / CLI</span></h2>
+      <div class="kv"><span>导出网格</span><b data-k="grid">—</b></div>
+      <div class="kv"><span>预计方块总量</span><b data-k="blocks">—</b></div>
+      <div class="btn-row">
+        <button class="btn primary" id="btnBlocks">生成并导出 Blocks JSON</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn ghost" id="btnCLI">生成并复制 CLI 指令</button>
+      </div>
+      <pre id="exportLog" class="pickbox" style="max-height:150px;margin-top:10px">等待导出</pre>
+      <pre id="cliText" class="pickbox" style="max-height:110px;display:none"></pre>
+      <p class="hint">Blocks JSON 为扁平数组：{"x":10,"y":64,"z":12,"block":"stone"}。地形来自 Open-Meteo DEM，建筑轮廓来自 OSM；不含材质、颜色或 Three.js 字段。</p>
+      <p class="hint">只导出地表与建筑体素；不生成存档、不渲染 3D。网络不可用时仍会导出纯地形。</p>
+    </section>
+
+  </div>
+</aside>
+
+<nav id="dock">
+  <button data-tab="map" class="active">
+    <svg viewBox="0 0 24 24"><path d="M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20z"/><path d="M9 4v13.5M15 6.5V20"/></svg>
+    <span>地图</span>
+  </button>
+  <button data-tab="param">
+    <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+    <span>参数</span>
+  </button>
+  <button data-tab="data">
+    <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9h16M9 9v11M4 14h16"/></svg>
+    <span>数据</span>
+  </button>
+  <button data-tab="export">
+    <svg viewBox="0 0 24 24"><path d="M12 3v11m0 0 4-4m-4 4-4-4"/><path d="M4 17v3h16v-3"/></svg>
+    <span>导出</span>
+  </button>
+</nav>
+
+<div id="toast"></div>
+
+<script src="https://fastly.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module">
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+
+/* =========================================================
+   Store：唯一状态源
+   ========================================================= */
+const DEFAULT_BBOX = { s:41.10695, w:122.99095, n:41.10805, e:122.99245 };
+const Store = {
+  state:{
+    bbox:{...DEFAULT_BBOX},
+    scale:1,
+    base:'dark',
+    pick:false,
+    place:'鞍山 · 默认选区'
+  },
+  subs:new Set(),
+  set(patch){
+    Object.assign(this.state, patch);
+    this.subs.forEach(fn => fn(this.state));
+  },
+  sub(fn){ this.subs.add(fn); }
+};
+let dirty = true;
+Store.sub(() => { dirty = true; });
+
+/* =========================================================
+   派生数据：面积 / 网格 / 区块 / MC 边界
+   ========================================================= */
+function normBBox(b){
+  const s = Math.min(b.s, b.n), n = Math.max(b.s, b.n);
+  const w = Math.min(b.w, b.e), e = Math.max(b.w, b.e);
+  return { s, w, n, e };
+}
+function derive(st){
+  const { s, w, n, e } = st.bbox;
+  const mid = (s + n) / 2 * Math.PI / 180;
+  const widthM = Math.max(0, (e - w)) * 111320 * Math.cos(mid);
+  const heightM = Math.max(0, (n - s)) * 110540;
+  const area = widthM * heightM;
+  const scale = Math.max(0.1, Number(st.scale) || 1);
+  const mcW = Math.max(1, Math.round(widthM / scale));
+  const mcH = Math.max(1, Math.round(heightM / scale));
+  const cols = mcW * mcH;
+  const chX = Math.ceil(mcW / 16), chZ = Math.ceil(mcH / 16);
+  return {
+    widthM, heightM, area, scale,
+    mcW, mcH, cols,
+    blocks: cols,
+    blocksMax: cols * 6,
+    chX, chZ, chunks: chX * chZ,
+    size: Math.max(mcW, mcH)
+  };
+}
+const fmtInt = n => Math.round(n).toLocaleString('zh-CN');
+const fmtArea = a => a >= 1e6 ? (a / 1e6).toFixed(2) + ' km²' : fmtInt(a) + ' m²';
+const fmtLen = m => m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* =========================================================
+   单循环：只在这里改 DOM
+   ========================================================= */
+function setAll(key, value){
+  $$('[data-k="' + key + '"]').forEach(el => { el.textContent = value; });
+}
+function renderInspector(){
+  const st = Store.state, d = derive(st);
+  setAll('area', fmtArea(d.area));
+  setAll('geosize', fmtLen(d.widthM) + ' × ' + fmtLen(d.heightM));
+  setAll('grid', d.mcW + ' × ' + d.mcH);
+  setAll('cols', fmtInt(d.cols) + ' 柱');
+  setAll('chunks', d.chX + ' × ' + d.chZ);
+  setAll('chunkTotal', fmtInt(d.chunks) + ' 个');
+  setAll('scale', d.scale.toFixed(2));
+  setAll('bounds', 'X 0 → ' + fmtInt(d.mcW) + '\nZ 0 → ' + fmtInt(d.mcH));
+  setAll('blocks', '≈ ' + fmtInt(d.blocks));
+  setAll('blocksMax', '≤ ' + fmtInt(d.blocksMax));
+  setAll('size', d.size + ' 格' + (d.size > 512 ? '（偏大）' : ''));
+  setAll('bbox', [st.bbox.s, st.bbox.w, st.bbox.n, st.bbox.e].map(v => Number(v).toFixed(5)).join(', '));
+  $('#placeTag').textContent = st.place;
+
+  const warn = $('#sheet [data-panel="map"] [data-k="warn"]');
+  let msg = '';
+  if (d.size > 512) msg = '选区偏大：建议缩小范围，或把比例尺调大（每格米数增加）。';
+  else if (d.area < 400) msg = '选区很小：确认不是误触，再继续。';
+  warn.textContent = msg;
+  warn.classList.toggle('warn', !!msg);
+
+  const scaleNum = $('#scaleNum');
+  if (document.activeElement !== scaleNum) scaleNum.value = d.scale.toFixed(2);
+
+  if (document.activeElement !== $('#inS')) $('#inS').value = st.bbox.s.toFixed(5);
+  if (document.activeElement !== $('#inN')) $('#inN').value = st.bbox.n.toFixed(5);
+  if (document.activeElement !== $('#inW')) $('#inW').value = st.bbox.w.toFixed(5);
+  if (document.activeElement !== $('#inE')) $('#inE').value = st.bbox.e.toFixed(5);
+
+  $$('.scaleQuick button').forEach(b => b.classList.toggle('on', Number(b.dataset.scale) === Number(d.scale.toFixed(2))));
+}
+function loop(){
+  if (dirty){ dirty = false; renderInspector(); }
+  requestAnimationFrame(loop);
+}
+
+/* =========================================================
+   MapView：Leaflet + 拖拽框选
+   ========================================================= */
+let mapView = null, tileLayers = [], rectLayer = null;
+let drawing = false, startPoint = null, startBBox = null, movedPx = 0;
+let tileErrors = 0, tileFallback = false;
+
+const TILES = {
+  dark: {
+    url:'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
+    opts:{subdomains:'abc', maxZoom:19, attribution:'&copy; OpenStreetMap contributors · HOT'}
+  },
+  hot: {
+    url:'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
+    opts:{subdomains:'abc', maxZoom:19, attribution:'&copy; OpenStreetMap contributors · HOT'}
+  },
+  sat: {
+    url:'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    opts:{maxZoom:18, attribution:'&copy; Esri World Imagery'}
+  }
+};
+
+function bboxToLatLngs(b){
+  return [[b.s, b.w], [b.s, b.e], [b.n, b.e], [b.n, b.w]];
+}
+
+function initMap(){
+  const b = Store.state.bbox;
+  mapView = L.map('map', {
+    zoomControl:false,
+    attributionControl:true,
+    maxZoom:19,
+    minZoom:2
+  }).setView([(b.s + b.n) / 2, (b.w + b.e) / 2], 16);
+
+  setBase(Store.state.base, true);
+
+  rectLayer = L.rectangle(bboxToLatLngs(b), {
+    color:'#bfe6ec', weight:1.8, opacity:1,
+    fillColor:'#6fa9b5', fillOpacity:.10, dashArray:'5 4', interactive:false
+  }).addTo(mapView);
+
+  mapView.on('tileerror', e => {
+    tileErrors++;
+    const img = e.tile;
+    if (!img || Store.state.base === 'sat') return;
+    /* 单块瓦片 404：同坐标换 OSM DE，不整层重载 */
+    if (!img.dataset.fb){
+      img.dataset.fb = '1';
+      img.src = img.src
+        .replace('tile.openstreetmap.fr/hot', 'tile.openstreetmap.de/tiles/osmde')
+        .replace('{s}', 'a');
+    }
+  });
+
+  bindSelection();
+  requestAnimationFrame(() => mapView.invalidateSize());
+}
+
+function setBase(kind, silent){
+  if (!mapView) return;
+  const cfg = TILES[kind] || TILES.dark;
+  tileLayers.forEach(l => mapView.removeLayer(l));
+  tileLayers = [];
+  tileErrors = 0; tileFallback = false;
+
+  tileLayers.push(L.tileLayer(cfg.url, cfg.opts).addTo(mapView));
+  if (rectLayer) rectLayer.bringToFront();
+  if (!silent) Store.set({ base:kind });
+  document.body.dataset.base = kind;
+  $('#baseLabel').textContent = kind === 'dark' ? 'OSM 暗色' : (kind === 'hot' ? 'OSM HOT' : 'Esri 卫星');
+}
+
+function syncBaseUI(){
+  $$('#baseSeg button').forEach(b => b.classList.toggle('on', b.dataset.base === Store.state.base));
+}
+
+function applyBBox(next, opts){
+  const b = normBBox(next);
+  Store.set({ bbox:b, place:(opts && opts.place) || '自定义框选' });
+  if (rectLayer) rectLayer.setBounds(bboxToLatLngs(b));
+  if (opts && opts.fit && mapView) mapView.fitBounds(bboxToLatLngs(b), {padding:[24,24], maxZoom:17});
+}
+
+/* 框选：pointer 事件，单指拖框；关闭时恢复平移 */
+function setPick(on){
+  Store.set({ pick:!!on });
+  $('#pickBtn').classList.toggle('primary', !!on);
+  $('#pickBtn').textContent = on ? '框选中…' : '框选区域';
+  $('#pickFab').classList.toggle('active', !!on);
+  if (mapView){
+    if (on) mapView.dragging.disable(); else mapView.dragging.enable();
+    mapView.getContainer().style.cursor = on ? 'crosshair' : '';
+  }
+  if (on && mapView){
+    const h = Math.round(window.innerHeight * .30);
+    $('#sheet').style.height = h + 'px';
+  }
+}
+
+function eventToLatLng(ev){
+  const el = mapView.getContainer();
+  const r = el.getBoundingClientRect();
+  const x = Math.max(0, Math.min(r.width, ev.clientX - r.left));
+  const y = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+  return mapView.containerPointToLatLng(L.point(x, y));
+}
+
+function bindSelection(){
+  const el = mapView.getContainer();
+
+  el.addEventListener('pointerdown', ev => {
+    if (!Store.state.pick || ev.button !== 0) return;
+    if (ev.target.closest && ev.target.closest('.leaflet-control')) return;
+    ev.preventDefault();
+    drawing = true; movedPx = 0;
+    startPoint = { x:ev.clientX, y:ev.clientY };
+    startBBox = { ...Store.state.bbox };
+    const ll = eventToLatLng(ev);
+    rectLayer.setBounds(L.latLngBounds(ll, ll));
+  }, {passive:false});
+
+  window.addEventListener('pointermove', ev => {
+    if (!drawing) return;
+    movedPx = Math.max(movedPx, Math.abs(ev.clientX - startPoint.x) + Math.abs(ev.clientY - startPoint.y));
+    const a = eventToLatLng({clientX:startPoint.x, clientY:startPoint.y});
+    const b = eventToLatLng(ev);
+    rectLayer.setBounds(L.latLngBounds(a, b));
+    Store.set({ bbox:normBBox({ s:a.lat, n:b.lat, w:a.lng, e:b.lng }), place:'框选中…' });
+  }, {passive:true});
+
+  const finish = ev => {
+    if (!drawing) return;
+    drawing = false;
+    const a = eventToLatLng({clientX:startPoint.x, clientY:startPoint.y});
+    const b = eventToLatLng(ev);
+    const box = normBBox({ s:a.lat, n:b.lat, w:a.lng, e:b.lng });
+
+    if (movedPx < 6){
+      applyBBox(startBBox, { fit:false, place:Store.state.place });
+      toast('按住拖动才能画框');
+    } else {
+      applyBBox(box, { fit:false, place:'自定义框选' });
+      const d = derive(Store.state);
+      toast('选区 ' + fmtArea(d.area) + ' · ' + d.mcW + '×' + d.mcH + ' 格');
+      setPick(false);
+    }
+    if (mapView && !Store.state.pick) mapView.dragging.enable();
+  };
+  window.addEventListener('pointerup', finish);
+  window.addEventListener('pointercancel', finish);
+}
+
+/* =========================================================
+   UI：页签 / 面板 / 比例尺 / 拖拽浮层
+   ========================================================= */
+function setTab(tab){
+  $$('#dock button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  $$('.panel').forEach(p => p.classList.toggle('on', p.dataset.panel === tab));
+  $('#sheet .sheetScroll').scrollTop = 0;
+  if (tab === 'data'){
+    $('#sheet').style.height = Math.max($('#sheet').getBoundingClientRect().height, Math.round(innerHeight * .55)) + 'px';
+  }
+}
+$$('#dock button').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+setTab('map');
+
+/* 比例尺 */
+const SLIDER_MIN = 0.1, SLIDER_MAX = 20;
+const sliderToScale = v => +(SLIDER_MIN * Math.pow(SLIDER_MAX / SLIDER_MIN, v / 100)).toFixed(2);
+const scaleToSlider = s => Math.round(Math.log(Math.max(SLIDER_MIN, Math.min(SLIDER_MAX, s)) / SLIDER_MIN) / Math.log(SLIDER_MAX / SLIDER_MIN) * 100);
+$('#scaleRange').addEventListener('input', e => {
+  const s = sliderToScale(Number(e.target.value));
+  Store.set({ scale:s });
+  $('#scaleNum').value = s.toFixed(2);
+});
+$('#scaleNum').addEventListener('input', e => {
+  const v = Number(e.target.value);
+  if (!Number.isFinite(v) || v <= 0) return;
+  const s = Math.max(0.1, Math.min(50, v));
+  Store.set({ scale:s });
+  $('#scaleRange').value = scaleToSlider(s);
+});
+$$('.scaleQuick button').forEach(b => b.addEventListener('click', () => {
+  const s = Number(b.dataset.scale);
+  Store.set({ scale:s });
+  $('#scaleRange').value = scaleToSlider(s);
+  $('#scaleNum').value = s.toFixed(2);
+}));
+
+/* 初始化滑块位置，保证 1.00 与滑块一致 */
+$('#scaleRange').value = scaleToSlider(1);
+
+/* 底图 */
+$$('#baseSeg button').forEach(b => b.addEventListener('click', () => {
+  setBase(b.dataset.base);
+  syncBaseUI();
+}));
+
+/* 框选按钮 */
+$('#pickBtn').addEventListener('click', () => setPick(!Store.state.pick));
+$('#pickFab').addEventListener('click', () => setPick(!Store.state.pick));
+$('#fitBtn').addEventListener('click', () => {
+  if (mapView) mapView.fitBounds(bboxToLatLngs(Store.state.bbox), {padding:[24,24], maxZoom:17});
+});
+
+/* 手动边界 */
+$('#applyBBox').addEventListener('click', () => {
+  const s = Number($('#inS').value), n = Number($('#inN').value);
+  const w = Number($('#inW').value), e = Number($('#inE').value);
+  if (![s, n, w, e].every(Number.isFinite) || n <= s || e <= w){
+    toast('边界无效：north 必须大于 south，east 必须大于 west');
+    return;
+  }
+  applyBBox({s, n, w, e}, {fit:true, place:'手动边界'});
+  toast('已应用手动边界');
+});
+$('#copyBBox').addEventListener('click', async () => {
+  const b = Store.state.bbox;
+  const text = [b.s, b.w, b.n, b.e].map(v => v.toFixed(6)).join(',');
+  try{
+    await navigator.clipboard.writeText(text);
+    toast('已复制：' + text);
+  }catch(e){
+    toast('复制失败，请长按选中文本');
+  }
+});
+
+/* 地名搜索：Photon + 本地兜底 */
+const PRESETS = [
+  {name:'鞍山', lat:41.1075, lon:122.9917},
+  {name:'上海外滩', lat:31.2397, lon:121.4900},
+  {name:'北京天安门', lat:39.9087, lon:116.3975},
+  {name:'东京', lat:35.6812, lon:139.7671},
+  {name:'苏黎世', lat:47.3769, lon:8.5417}
+];
+function bboxAround(lat, lon, dLat, dLon){
+  return {s:lat - dLat, n:lat + dLat, w:lon - dLon, e:lon + dLon};
+}
+function searchLocal(q){
+  return PRESETS.find(p => q.includes(p.name) || p.name.includes(q));
+}
+async function doSearch(){
+  const q = $('#q').value.trim();
+  if (!q){ toast('先输入地名'); return; }
+  $('#searchGo').disabled = true;
+  try{
+    let hit = searchLocal(q);
+    let name = hit ? hit.name : q;
+    let box = hit ? bboxAround(hit.lat, hit.lon, 0.00075, 0.00105) : null;
+
+    if (!box){
+      const url = 'https://photon.komoot.io/api/?limit=1&q=' + encodeURIComponent(q);
+      const r = await fetch(url, {headers:{'Accept':'application/json'}});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      const f = j.features && j.features[0];
+      if (!f) throw new Error('没有结果');
+      const [lon, lat] = f.geometry.coordinates;
+      name = (f.properties && (f.properties.name || f.properties.city)) || q;
+      const ex = f.properties && f.properties.extent;
+      box = ex && ex.length === 4
+        ? {s:ex[1], n:ex[3], w:ex[0], e:ex[2]}
+        : bboxAround(lat, lon, 0.00075, 0.00105);
+    }
+    applyBBox(box, {fit:true, place:name});
+    toast('已定位：' + name);
+  }catch(err){
+    toast('在线搜索不可用：' + (err.message || err) + '。可直接在地图上框选。');
+  }finally{
+    $('#searchGo').disabled = false;
+  }
+}
+$('#searchGo').addEventListener('click', doSearch);
+$('#q').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+
+/* 定位 */
+$('#locFab').addEventListener('click', () => {
+  if (!navigator.geolocation){ toast('浏览器不支持定位'); return; }
+  toast('正在定位…');
+  navigator.geolocation.getCurrentPosition(pos => {
+    const {latitude:lat, longitude:lon} = pos.coords;
+    applyBBox(bboxAround(lat, lon, 0.0006, 0.00085), {fit:true, place:'我的位置'});
+    toast('已定位到当前位置');
+  }, err => {
+    toast('定位失败：' + (err.message || '权限被拒绝') + '，可手动搜索');
+  }, {enableHighAccuracy:true, timeout:9000, maximumAge:60000});
+});
+
+/* 浮层拖拽：30% → 70% */
+(function sheetDrag(){
+  const sheet = $('#sheet'), grip = $('#gripWrap');
+  let startY = 0, startH = 0, active = false;
+  const clamp = h => Math.max(innerHeight * .30, Math.min(innerHeight * .70, h));
+
+  grip.addEventListener('pointerdown', e => {
+    if (innerWidth >= 900) return;
+    active = true; startY = e.clientY; startH = sheet.getBoundingClientRect().height;
+    sheet.classList.add('dragging');
+    grip.setPointerCapture && grip.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  window.addEventListener('pointermove', e => {
+    if (!active) return;
+    sheet.style.height = clamp(startH + (startY - e.clientY)) + 'px';
+  }, {passive:true});
+  const end = () => {
+    if (!active) return;
+    active = false;
+    sheet.classList.remove('dragging');
+  };
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+
+  grip.addEventListener('dblclick', () => {
+    if (innerWidth >= 900) return;
+    const h = sheet.getBoundingClientRect().height;
+    sheet.style.height = clamp(h < innerHeight * .5 ? innerHeight * .7 : innerHeight * .3) + 'px';
+  });
+})();
+
+/* =========================================================
+   导出：DEM + OSM → 扁平方块 JSON
+   ========================================================= */
+const MAX_EXPORT_BLOCKS = 300000;
+const MAX_EXPORT_COLS = 80000;
+let exportBusy = false;
+
+function exportLog(msg){
+  const el = $('#exportLog');
+  el.textContent = (el.textContent === '等待导出' ? '' : el.textContent) + msg + '\n';
+  el.scrollTop = el.scrollHeight;
+}
+
+async function fetchJSON(url, timeoutMs){
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs || 20000);
+  try{
+    const r = await fetch(url, {signal:ctl.signal, cache:'no-store'});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  }finally{
+    clearTimeout(timer);
+  }
+}
+
+async function fetchDEM(bbox, N){
+  const lats = [], lons = [];
+  for (let i = 0; i < N; i++){
+    const lat = bbox.n - (bbox.n - bbox.s) * i / (N - 1);
+    for (let j = 0; j < N; j++){
+      lats.push(lat.toFixed(6));
+      lons.push((bbox.w + (bbox.e - bbox.w) * j / (N - 1)).toFixed(6));
+    }
+  }
+  const url = 'https://api.open-meteo.com/v1/elevation?latitude=' + lats.join(',') +
+              '&longitude=' + lons.join(',');
+  const j = await fetchJSON(url, 20000);
+  if (!j || !Array.isArray(j.elevation) || j.elevation.length < N * N){
+    throw new Error('DEM 返回结构不完整');
+  }
+  const grid = [];
+  let mn = Infinity, mx = -Infinity;
+  for (let i = 0; i < N; i++){
+    const row = j.elevation.slice(i * N, i * N + N).map(Number);
+    row.forEach(v => { if (Number.isFinite(v)){ mn = Math.min(mn, v); mx = Math.max(mx, v); } });
+    grid.push(row);
+  }
+  if (!Number.isFinite(mn)) throw new Error('DEM 为空');
+  return {grid, N, min:mn, max:mx};
+}
+
+function demValue(dem, fx, fz){
+  if (!dem) return 64;
+  const N = dem.N;
+  const gx = Math.max(0, Math.min(N - 1, fx * (N - 1)));
+  const gz = Math.max(0, Math.min(N - 1, fz * (N - 1)));
+  const x0 = Math.floor(gx), z0 = Math.floor(gz);
+  const x1 = Math.min(N - 1, x0 + 1), z1 = Math.min(N - 1, z0 + 1);
+  const tx = gx - x0, tz = gz - z0;
+  const a = dem.grid[z0][x0] * (1 - tx) + dem.grid[z0][x1] * tx;
+  const b = dem.grid[z1][x0] * (1 - tx) + dem.grid[z1][x1] * tx;
+  const v = a * (1 - tz) + b * tz;
+  const ratio = (v - dem.min) / Math.max(1e-6, dem.max - dem.min);
+  return 63 + Math.round(Math.max(0, Math.min(1, ratio)) * 24);
+}
+
+async function fetchOSM(bbox){
+  const q = '[out:json][timeout:25];(' +
+    'way["building"](' + [bbox.s,bbox.w,bbox.n,bbox.e].join(',') + ');' +
+    'way["building:part"](' + [bbox.s,bbox.w,bbox.n,bbox.e].join(',') + ');' +
+    ');out geom;';
+  const mirrors = [
+    'https://overpass.osm.ch/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter',
+    'https://overpass-api.de/api/interpreter'
+  ];
+  let lastErr = '';
+  for (const base of mirrors){
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 16000);
+    try{
+      const r = await fetch(base + '?data=' + encodeURIComponent(q), {signal:ctl.signal, cache:'no-store'});
+      const txt = await r.text();
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (txt.trim().startsWith('<')) throw new Error('镜像返回错误页');
+      const j = JSON.parse(txt);
+      if (j && Array.isArray(j.elements)) return j.elements;
+      lastErr = '返回非 JSON';
+    }catch(e){ lastErr = e.name === 'AbortError' ? '超时' : (e.message || String(e)); }
+    finally{ clearTimeout(timer); }
+  }
+  throw new Error(lastErr || 'Overpass 不可用');
+}
+
+function pointInPoly(x, z, poly){
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++){
+    const xi = poly[i][0], zi = poly[i][1];
+    const xj = poly[j][0], zj = poly[j][1];
+    if (((zi > z) !== (zj > z)) &&
+        (x < (xj - xi) * (z - zi) / ((zj - zi) || 1e-9) + xi)) inside = !inside;
+  }
+  return inside;
+}
+
+/* 无 DEM 时的确定性 Perlin 丘陵：同一个 bbox 永远得到同一片地形 */
+function hashInt(x, z){
+  let n = (x * 374761393 + z * 668265263) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return (n ^ (n >>> 16)) | 0;
+}
+function fade(t){ return t * t * t * (t * (t * 6 - 15) + 10); }
+function grad(h, x, z){
+  const k = h & 3;
+  const u = k < 2 ? x : z;
+  const v = k < 2 ? z : x;
+  return ((k & 1) ? -u : u) + ((k & 2) ? -v : v);
+}
+function perlin2(x, z){
+  const xi = Math.floor(x), zi = Math.floor(z);
+  const xf = x - xi, zf = z - zi;
+  const u = fade(xf), v = fade(zf);
+  const aa = hashInt(xi, zi), ba = hashInt(xi + 1, zi);
+  const ab = hashInt(xi, zi + 1), bb = hashInt(xi + 1, zi + 1);
+  const x1 = grad(aa, xf, zf) * (1 - u) + grad(ba, xf - 1, zf) * u;
+  const x2 = grad(ab, xf, zf - 1) * (1 - u) + grad(bb, xf - 1, zf - 1) * u;
+  return (x1 * (1 - v) + x2 * v) * 0.5;
+}
+function fallbackHeight(x, z, bbox){
+  const seed = Math.round((bbox.s + bbox.n) * 100000) ^ Math.round((bbox.w + bbox.e) * 100000);
+  const n = perlin2(x / 26 + (seed & 255), z / 26 + ((seed >>> 8) & 255));
+  return 60 + Math.round(Math.max(0, Math.min(1, n * 0.5 + 0.5)) * 22);
+}
+
+function voxelize(osm, dem, bbox, d){
+  const W = d.mcW, H = d.mcH;
+  const blocks = [];
+  const seen = new Set();
+  let full = false;
+
+  const put = (x, y, z, block) => {
+    if (full) return;
+    if (x < 0 || z < 0 || x >= W || z >= H || y < 0 || y > 255) return;
+    const key = x + ',' + y + ',' + z;
+    if (seen.has(key)) return;
+    seen.add(key);
+    blocks.push({x, y, z, block});
+    if (blocks.length >= MAX_EXPORT_BLOCKS) full = true;
+  };
+
+  const terrain = new Int16Array(W * H);
+  for (let z = 0; z < H; z++){
+    for (let x = 0; x < W; x++){
+      const y = dem ? demValue(dem, (x + 0.5) / W, (z + 0.5) / H)
+                    : fallbackHeight(x, z, bbox);
+      terrain[z * W + x] = y;
+      put(x, y, z, 'stone');
+    }
+  }
+  if (full) return {blocks, truncated:true};
+
+  const elements = Array.isArray(osm) ? osm : [];
+  for (const el of elements){
+    if (full) break;
+    const tags = el.tags || {};
+    if (!tags.building || !Array.isArray(el.geometry) || el.geometry.length < 3) continue;
+    const poly = [];
+    for (const p of el.geometry){
+      if (typeof p.lon !== 'number' || typeof p.lat !== 'number') continue;
+      poly.push([
+        (p.lon - bbox.w) / (bbox.e - bbox.w) * W,
+        (bbox.n - p.lat) / (bbox.n - bbox.s) * H
+      ]);
+    }
+    if (poly.length < 3) continue;
+
+    let minX = W, maxX = 0, minZ = H, maxZ = 0;
+    for (const p of poly){
+      minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+      minZ = Math.min(minZ, p[1]); maxZ = Math.max(maxZ, p[1]);
+    }
+    const levels = Math.max(1, Math.min(8, Number(tags['building:levels']) || (2 + Math.abs(Number(el.id) || 0) % 4)));
+    const wallH = levels * 3;
+    const block = (tags.building === 'church' || tags.building === 'cathedral') ? 'stone_bricks' :
+                  (tags.building === 'commercial' || tags.building === 'industrial') ? 'bricks' : 'oak_planks';
+
+    const z0 = Math.max(0, Math.floor(minZ)), z1 = Math.min(H - 1, Math.ceil(maxZ));
+    const x0 = Math.max(0, Math.floor(minX)), x1 = Math.min(W - 1, Math.ceil(maxX));
+    for (let z = z0; z <= z1 && !full; z++){
+      for (let x = x0; x <= x1 && !full; x++){
+        if (!pointInPoly(x + 0.5, z + 0.5, poly)) continue;
+        const base = terrain[z * W + x] || 64;
+        const top = Math.min(200, base + wallH);
+        for (let y = base + 1; y <= top; y++) put(x, y, z, block);
+      }
+    }
+  }
+  return {blocks, truncated:full};
+}
+
+function downloadText(name, text, mime){
+  const blob = new Blob([text], {type:mime || 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1200);
+}
+
+async function exportBlocks(){
+  if (exportBusy) return;
+  const d = derive(Store.state);
+  if (d.cols > MAX_EXPORT_COLS){
+    alert('网格 ' + d.mcW + '×' + d.mcH + ' 过大（' + fmtInt(d.cols) + ' 柱）。请把比例尺调大，或缩小选区。');
+    return;
+  }
+  exportBusy = true;
+  const btn = $('#btnBlocks');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '导出中…';
+  $('#exportLog').textContent = '';
+  exportLog('[1/3] 拉取 DEM 高程（Open-Meteo）…');
+  let dem = null;
+  try{
+    dem = await fetchDEM(Store.state.bbox, 10);
+    exportLog('      DEM 范围 ' + Math.round(dem.min) + ' ~ ' + Math.round(dem.max) + ' m');
+  }catch(e){
+    exportLog('      DEM 失败：' + (e.message || e) + '，改用 Perlin 丘陵');
+  }
+  exportLog('[2/3] 拉取 OSM 建筑（Overpass）…');
+  let osm = [];
+  try{
+    osm = await fetchOSM(Store.state.bbox);
+    exportLog('      OSM way ' + osm.length + ' 条' +
+      (osm.length ? '' : '（当前镜像无覆盖/被限流，仅导出地形）'));
+  }catch(e){
+    exportLog('      OSM 失败：' + (e.message || e) + '，只导出地形');
+  }
+  exportLog('[3/3] 体素化 ' + d.mcW + '×' + d.mcH + ' …');
+  await new Promise(r => setTimeout(r, 30));
+  const out = voxelize(osm, dem, Store.state.bbox, d);
+  const name = 'blocks_' + d.mcW + 'x' + d.mcH + '.json';
+  downloadText(name, JSON.stringify(out.blocks), 'application/json');
+  exportLog('[✓] ' + out.blocks.length.toLocaleString('zh-CN') + ' 个方块 → ' + name);
+  if (out.truncated) exportLog('[!] 达到 ' + MAX_EXPORT_BLOCKS.toLocaleString('zh-CN') + ' 上限，已截断；建议调大比例尺。');
+  btn.disabled = false;
+  btn.textContent = old;
+  exportBusy = false;
+}
+
+function makeCLI(){
+  const d = derive(Store.state);
+  const b = Store.state.bbox;
+  const cmd = 'python cli.py --bbox ' +
+    [b.s, b.w, b.n, b.e].map(v => Number(v).toFixed(6)).join(',') +
+    ' --size ' + d.size + ' --name OSMWorld --out ./OSMWorld';
+  const box = $('#cliText');
+  box.style.display = 'block';
+  box.textContent = cmd;
+  if (navigator.clipboard){
+    navigator.clipboard.writeText(cmd).then(
+      () => toast('CLI 指令已复制'),
+      () => toast('CLI 已生成，请手动复制'));
+  } else {
+    toast('CLI 已生成，请手动复制');
+  }
+}
+
+/* =========================================================
+   启动
+   ========================================================= */
+function tickClock(){
+  const d = new Date();
+  $('#clock').textContent = String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+}
+tickClock(); setInterval(tickClock, 15000);
+
+let toastTimer = 0;
+function toast(msg){
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('on'), 3200);
+}
+
+if ($('#btnBlocks')) $('#btnBlocks').onclick = exportBlocks;
+if ($('#btnCLI')) $('#btnCLI').onclick = makeCLI;
+
+initMap();
+requestAnimationFrame(loop);
+
+/* 调试口 */
+window.MC = { Store, derive, get map(){ return mapView; }, setPick, applyBBox, toast };
+</script>
+</body>
+</html>
