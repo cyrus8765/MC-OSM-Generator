@@ -28,6 +28,7 @@ import platform
 import posixpath
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -84,6 +85,7 @@ CRASH_LOG = os.path.join(APP_DIR, "crash_log.txt")
 # 插件市场：插件装到 exe / 项目同级的 plugins/，索引缓存也在同级，
 # 这样 PyInstaller 单文件模式不会把插件写进 _MEIPASS 临时目录。
 PLUGIN_DIR = os.path.join(APP_DIR, "plugins")
+PLUGIN_BUNDLED_DIR = os.path.join(BUNDLE_DIR, "plugins")
 PLUGIN_INDEX_CACHE = os.path.join(APP_DIR, "plugins.json")
 PLUGIN_INDEX_BUNDLED = os.path.join(BUNDLE_DIR, "plugins.json")
 PLUGIN_INDEX_URL = "https://raw.githubusercontent.com/cyrus8765/MC-OSM-Plugins/main/plugins.json"
@@ -1559,10 +1561,43 @@ class App(ctk.CTk):
 
     # ------------------------------------------------------------ 插件市场
 
+    def _ensure_bundled_plugins(self):
+        """
+        单文件 EXE 首次启动时，把 _MEIPASS/plugins 中的官方插件释放到
+        exe 同级 plugins/；同时把内置 plugins.json 复制成可写的本地缓存。
+        这样用户下载 EXE 后即使完全断网，插件市场也能看到并启用官方插件。
+        """
+        if os.path.abspath(PLUGIN_BUNDLED_DIR) == os.path.abspath(PLUGIN_DIR):
+            return
+        try:
+            os.makedirs(PLUGIN_DIR, exist_ok=True)
+        except Exception as exc:
+            self._append_log("[!] 无法创建插件目录，内置插件暂不可用：%s\n" % exc)
+            return
+        try:
+            if os.path.isdir(PLUGIN_BUNDLED_DIR):
+                for fn in sorted(os.listdir(PLUGIN_BUNDLED_DIR)):
+                    if (not fn.endswith(".py") or fn == "plugin_template.py"
+                            or fn.startswith("_")):
+                        continue
+                    src = os.path.join(PLUGIN_BUNDLED_DIR, fn)
+                    dst = os.path.join(PLUGIN_DIR, fn)
+                    if os.path.isfile(src) and not os.path.isfile(dst):
+                        shutil.copy2(src, dst)
+        except Exception as exc:
+            self._append_log("[!] 释放内置插件失败：%s\n" % exc)
+        try:
+            if (os.path.isfile(PLUGIN_INDEX_BUNDLED)
+                    and not os.path.isfile(PLUGIN_INDEX_CACHE)):
+                shutil.copy2(PLUGIN_INDEX_BUNDLED, PLUGIN_INDEX_CACHE)
+        except Exception as exc:
+            self._append_log("[!] 写入本地插件索引缓存失败：%s\n" % exc)
+
     def _init_plugin_manager(self):
         """在主线程初始化插件管理器；扫描异常不会拖垮主窗口。"""
         if self.plugin_manager is not None:
             return
+        self._ensure_bundled_plugins()
         try:
             os.makedirs(PLUGIN_DIR, exist_ok=True)
         except Exception as exc:
@@ -1635,11 +1670,11 @@ class App(ctk.CTk):
             foot, text="0 个插件", anchor="w",
             font=("Microsoft YaHei UI", 9), text_color=DIM)
         self.market_count_label.grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(foot, text="刷新索引", width=70, height=26,
+        ctk.CTkButton(foot, text="🔄 刷新索引", width=92, height=26,
                       fg_color=CARD, hover_color="#1b2836", border_width=1,
                       border_color="#233043", text_color=CYAN,
                       font=("Microsoft YaHei UI", 9),
-                      command=lambda: self._load_plugin_index_async(force=True)
+                      command=self._refresh_market_index
                       ).grid(row=0, column=1, padx=(4, 0))
         ctk.CTkButton(foot, text="插件目录", width=70, height=26,
                       fg_color=CARD, hover_color="#1b2836", border_width=1,
@@ -1699,6 +1734,21 @@ class App(ctk.CTk):
                 return entries
         return []
 
+    def _refresh_market_index(self):
+        """刷新按钮入口：任何异常都回退到本地缓存，不弹错误框。"""
+        try:
+            self._load_plugin_index_async(force=True)
+        except Exception as exc:
+            self._market_loading = False
+            entries = self._read_local_plugin_index()
+            try:
+                self._apply_plugin_index(
+                    entries, "本地缓存" if entries else "本地",
+                    "%s: %s" % (type(exc).__name__, str(exc)[:160]))
+            except Exception:
+                pass
+            self._append_log("[!] 刷新索引异常，已静默回退本地缓存：%s\n" % exc)
+
     def _load_plugin_index_async(self, force=False):
         if self._market_loading:
             return
@@ -1737,9 +1787,23 @@ class App(ctk.CTk):
                     raw = self._read_json_file(PLUGIN_INDEX_BUNDLED)
                 entries = self._normalize_index_payload(raw)
                 source = "本地缓存" if entries else "本地"
-            self.after(0, lambda: self._apply_plugin_index(entries, source, error))
+            try:
+                self.after(0, lambda: self._apply_plugin_index(entries, source, error))
+            except Exception:
+                # 窗口已关闭或 Tk 主循环已退出时不再尝试更新 UI。
+                pass
 
-        threading.Thread(target=worker, daemon=True).start()
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except Exception as exc:
+            self._market_loading = False
+            entries = self._read_local_plugin_index()
+            try:
+                self._apply_plugin_index(
+                    entries, "本地缓存" if entries else "本地",
+                    "%s: %s" % (type(exc).__name__, str(exc)[:160]))
+            except Exception:
+                pass
 
     def _apply_plugin_index(self, entries, source, error=""):
         self._market_loading = False
