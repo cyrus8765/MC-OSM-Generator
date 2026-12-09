@@ -32,9 +32,19 @@ ICON_PATH = os.path.join(ROOT, "assets", "mc_osm.ico")
 
 datas = []
 datas += collect_data_files("customtkinter")
+
+# 离线插件市场必须和 EXE 一起分发：
+#   plugins/      官方插件源码（单文件模式在 _MEIPASS，首次启动由 gui.py 释放到 exe 同级）
+#   plugins.json  默认索引缓存（断网时 GUI 直接读取，不请求 GitHub）
+PLUGIN_DIR = os.path.join(ROOT, "plugins")
+PLUGIN_INDEX = os.path.join(ROOT, "plugins.json")
+for required in (PLUGIN_DIR, PLUGIN_INDEX):
+    if not os.path.exists(required):
+        raise SystemExit("PyInstaller 缺少插件市场离线资源：%s" % required)
+
 datas += [
-    (os.path.join(ROOT, "plugins"), "plugins"),
-    (os.path.join(ROOT, "plugins.json"), "."),
+    (PLUGIN_DIR, "plugins"),
+    (PLUGIN_INDEX, "."),
     (os.path.join(ROOT, "demo"), "demo"),
     (os.path.join(ROOT, "assets"), "assets"),
     (os.path.join(ROOT, "requirements.txt"), "."),
