@@ -37,6 +37,8 @@ api.buildings     建筑摘要列表：
 api.block_entities 方块实体字典，插件放箱子后可写入
 api.world_dir     存档目录（after_write 可用）
 api.seed          世界种子
+api.settings      当前插件在 plugins/config.json 里的参数
+api.setting("key", default)  安全读取参数
 api.log(msg, level="info"|"warn"|"error")
 
 API 方法
@@ -58,6 +60,31 @@ PLUGIN_VERSION = "1.0.0"
 PLUGIN_DESCRIPTION = "一句话说明这个插件会做什么。"
 PLUGIN_API_VERSION = "1.0"
 PLUGIN_STAGES = ("after_buildings",)
+
+# 可选：声明参数后，插件市场卡片会自动出现「⚙️ 设置」按钮。
+# 支持 type: choice / int / float / bool / str / text
+PLUGIN_CONFIG = [
+    {
+        "key": "lamp_block", "label": "屋顶灯方块", "type": "choice",
+        "default": "minecraft:sea_lantern",
+        "choices": [
+            {"value": "minecraft:sea_lantern", "label": "海晶灯"},
+            {"value": "minecraft:glowstone", "label": "荧石"},
+            {"value": "minecraft:shroomlight", "label": "菌光体"},
+        ],
+        "help": "每栋楼顶放置的发光方块。",
+    },
+    {
+        "key": "roof_offset", "label": "屋顶偏移", "type": "int",
+        "default": 1, "min": 1, "max": 8, "step": 1,
+        "help": "灯相对屋顶高度的偏移格数。",
+    },
+    {
+        "key": "only_tall", "label": "只装饰高楼", "type": "bool",
+        "default": False,
+        "help": "开启后只给高度超过 40 格的建筑放灯。",
+    },
+]
 
 
 class BasePlugin:
@@ -81,19 +108,24 @@ class MyPlugin(BasePlugin):
     def run(self, api):
         if api.stage != "after_buildings":
             return
-        lamp = api.block_id("minecraft:sea_lantern")
+        block_name = str(api.setting("lamp_block", "minecraft:sea_lantern"))
+        lamp = api.block_id(block_name)
         if lamp is None:
-            api.log("当前方块表没有 sea_lantern", "error")
+            api.log("当前方块表没有 %s" % block_name, "error")
             return
+        roof_offset = max(1, int(api.setting("roof_offset", 1) or 1))
+        only_tall = bool(api.setting("only_tall", False))
         placed = 0
         for building in api.buildings:
+            if only_tall and int(building.get("height", 0) or 0) < 40:
+                continue
             x, z = building.get("center") or (0, 0)
-            roof = min(318, int(building.get("roof_y", 0)) + 1)
+            roof = min(318, int(building.get("roof_y", 0)) + roof_offset)
             if not api.in_bounds(x, z):
                 continue
             api.add_block(x, roof, z, lamp)
             placed += 1
-        api.log("为 %d 栋楼放了屋顶灯" % placed)
+        api.log("为 %d 栋楼放了 %s" % (placed, block_name))
 
 
 PLUGIN = MyPlugin()
