@@ -148,6 +148,9 @@ def default_config():
         "use_cache": True,
         "heightmap_path": "",
         "schematic": False,
+        "export_schem": False,
+        "export_nbt": False,
+        "export_obj": False,
         "bridge_on": True,
         "metro_on": True,
         "tree_on": True,
@@ -510,6 +513,8 @@ class App(ctk.CTk):
                     continue
                 cfg = default_config()
                 cfg.update({k: v for k, v in item.items() if k in cfg})
+                if "export_schem" not in item and item.get("schematic"):
+                    cfg["export_schem"] = True
                 tasks.append(cfg)
                 state = str(raw_states[i]) if i < len(raw_states) else "pending"
                 states.append("error" if state == "error" else "pending")
@@ -1153,13 +1158,34 @@ class App(ctk.CTk):
                      justify="left", font=("Microsoft YaHei UI", 9), text_color=DIM
                      ).grid(row=15, column=0, sticky="w", pady=(2, 6))
 
-        self._label(f, "导出").grid(row=16, column=0, sticky="w", **pad)
-        self.v_schem = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(f, text="同时导出投影 .schem", variable=self.v_schem,
-                        onvalue=True, offvalue=False, fg_color=CYAN, hover_color=CYAN,
-                        border_color="#2a3a50", checkmark_color="#031018",
-                        text_color=TEXT, font=("Microsoft YaHei UI", 11)
-                        ).grid(row=17, column=0, sticky="w", pady=(0, 4))
+        self._label(f, "导出格式（生成完成后异步执行）").grid(
+            row=16, column=0, sticky="w", **pad)
+        export_box = ctk.CTkFrame(f, fg_color="transparent")
+        export_box.grid(row=17, column=0, sticky="ew", pady=(0, 4))
+        self.chk_export_schem = ctk.BooleanVar(value=False)
+        self.chk_export_nbt = ctk.BooleanVar(value=False)
+        self.chk_export_obj = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            export_box, text="创世神投影 (.schem)", variable=self.chk_export_schem,
+            onvalue=True, offvalue=False, fg_color=CYAN, hover_color=CYAN,
+            border_color="#2a3a50", checkmark_color="#031018",
+            text_color=TEXT, font=("Microsoft YaHei UI", 11)
+        ).grid(row=0, column=0, sticky="w", pady=(0, 3))
+        ctk.CTkCheckBox(
+            export_box, text="原版结构 (.nbt)", variable=self.chk_export_nbt,
+            onvalue=True, offvalue=False, fg_color=CYAN, hover_color=CYAN,
+            border_color="#2a3a50", checkmark_color="#031018",
+            text_color=TEXT, font=("Microsoft YaHei UI", 11)
+        ).grid(row=1, column=0, sticky="w", pady=(0, 3))
+        ctk.CTkCheckBox(
+            export_box, text="3D 模型 (.obj + .mtl)", variable=self.chk_export_obj,
+            onvalue=True, offvalue=False, fg_color=CYAN, hover_color=CYAN,
+            border_color="#2a3a50", checkmark_color="#031018",
+            text_color=TEXT, font=("Microsoft YaHei UI", 11)
+        ).grid(row=2, column=0, sticky="w", pady=(0, 3))
+        ToolTip(export_box,
+                "导出到存档所在 saves 目录，不写入 world 内部；\n"
+                "生成结束后在后台线程执行，UI 不会卡死。")
 
     def _build_tab_network(self, tab):
         f = self._tab_scroll(tab)
@@ -1743,7 +1769,10 @@ class App(ctk.CTk):
         self.v_fit.set(bool(c.get("fit_existing", False)))
         self.v_cache.set(bool(c.get("use_cache", True)))
         self.v_height.set(c.get("heightmap_path", ""))
-        self.v_schem.set(bool(c.get("schematic", False)))
+        legacy_schem = bool(c.get("schematic", False))
+        self.chk_export_schem.set(bool(c.get("export_schem", legacy_schem)))
+        self.chk_export_nbt.set(bool(c.get("export_nbt", False)))
+        self.chk_export_obj.set(bool(c.get("export_obj", False)))
         self.v_bridge.set(bool(c.get("bridge_on", True)))
         self.v_metro.set(bool(c.get("metro_on", True)))
         self.v_tree.set(bool(c.get("tree_on", True)))
@@ -1782,7 +1811,10 @@ class App(ctk.CTk):
             "fit_existing": bool(self.v_fit.get()),
             "use_cache": bool(self.v_cache.get()),
             "heightmap_path": self.v_height.get().strip(),
-            "schematic": bool(self.v_schem.get()),
+            "schematic": False,
+            "export_schem": bool(self.chk_export_schem.get()),
+            "export_nbt": bool(self.chk_export_nbt.get()),
+            "export_obj": bool(self.chk_export_obj.get()),
             "bridge_on": bool(self.v_bridge.get()),
             "metro_on": bool(self.v_metro.get()),
             "tree_on": bool(self.v_tree.get()),
@@ -2158,7 +2190,7 @@ class App(ctk.CTk):
             tree_on=cfg["tree_on"],
             bridge_on=cfg["bridge_on"],
             metro_on=cfg["metro_on"],
-            schematic=cfg["schematic"],
+            schematic=False,
             incremental=cfg.get("incremental", False),
             incremental_overwrite=bool(cfg.get("incremental_overwrite", False)),
             proxy=cfg.get("proxy") or None,
@@ -2173,6 +2205,69 @@ class App(ctk.CTk):
             backup_on=bool(cfg.get("backup_on", True)),
             biome_on=bool(cfg.get("biome_on", True)),
         )
+
+        # ---------- 额外格式导出：生成成功后，在当前任务线程里串行执行 ----------
+        want_schem = bool(cfg.get("export_schem", False))
+        want_nbt = bool(cfg.get("export_nbt", False))
+        want_obj = bool(cfg.get("export_obj", False))
+        if want_schem or want_nbt or want_obj:
+            self.log_queue.put("[任务 %d/%d] [>] 正在生成额外格式...\n" % (idx, total))
+            self.log_queue.put(("__status__", "[任务 %d/%d] 正在生成额外格式..." % (idx, total)))
+            world_dir = os.path.abspath(str(result.get("world_dir") or save_path))
+            out_parent = os.path.dirname(world_dir.rstrip(os.sep)) or os.getcwd()
+            raw_name = str(result.get("level_name") or cfg.get("world_name") or "OSMWorld")
+            safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_name).strip(" .")
+            safe_name = (safe_name or "OSMWorld")[:80]
+            os.makedirs(out_parent, exist_ok=True)
+
+            exports = {}
+            if want_schem:
+                out_path = os.path.join(out_parent, safe_name + ".schem")
+                self.log_queue.put("[任务 %d/%d] [>] 正在导出 .schem：%s\n"
+                                   % (idx, total, out_path))
+                try:
+                    info = core.export_to_sponge_schem(world_dir, out_path)
+                    exports["schem"] = info
+                    self.log_queue.put(
+                        "[任务 %d/%d] [+] 导出 .schem 成功，共 %d 个方块：%s\n"
+                        % (idx, total, int(info.get("blocks", 0)), out_path))
+                except Exception as exc:
+                    self.log_queue.put("[任务 %d/%d] [!] 导出 .schem 失败：%s\n"
+                                       % (idx, total, exc))
+
+            if want_nbt:
+                out_path = os.path.join(out_parent, safe_name + ".nbt")
+                self.log_queue.put("[任务 %d/%d] [>] 正在导出 .nbt：%s\n"
+                                   % (idx, total, out_path))
+                try:
+                    info = core.export_to_structure_nbt(world_dir, out_path)
+                    exports["nbt"] = info
+                    self.log_queue.put(
+                        "[任务 %d/%d] [+] 导出 .nbt 成功，共 %d 个方块：%s\n"
+                        % (idx, total, int(info.get("blocks", 0)), out_path))
+                except Exception as exc:
+                    self.log_queue.put("[任务 %d/%d] [!] 导出 .nbt 失败：%s\n"
+                                       % (idx, total, exc))
+
+            if want_obj:
+                out_path = os.path.join(out_parent, safe_name + ".obj")
+                self.log_queue.put("[任务 %d/%d] [>] 正在导出 .obj：%s\n"
+                                   % (idx, total, out_path))
+                try:
+                    info = core.export_to_obj(world_dir, out_path)
+                    exports["obj"] = info
+                    self.log_queue.put(
+                        "[任务 %d/%d] [+] 导出 .obj 成功，顶点 %d 个 / 面 %d 个：%s\n"
+                        % (idx, total, int(info.get("vertices", 0)),
+                           int(info.get("faces", 0)), out_path))
+                except Exception as exc:
+                    self.log_queue.put("[任务 %d/%d] [!] 导出 .obj 失败：%s\n"
+                                       % (idx, total, exc))
+
+            result["exports"] = exports
+            self.log_queue.put("[任务 %d/%d] [+] 额外格式导出完成\n" % (idx, total))
+            self.log_queue.put(("__status__", "[任务 %d/%d] 额外格式导出完成" % (idx, total)))
+
         if cfg.get("sftp_auto"):
             self.log_queue.put("[>] SFTP：开始上传 region 到 %s\n"
                                % cfg.get("sftp_remote_dir"))
@@ -2202,6 +2297,8 @@ class App(ctk.CTk):
                     self._on_task_done(payload)
                 elif kind == "__task_error__":
                     self._on_task_error(payload)
+                elif kind == "__status__":
+                    self.lbl_state.configure(text=str(payload), text_color=CYAN)
                 elif kind == "__all_done__":
                     self._on_all_done(payload)
                 elif kind == "__sftp_progress__":
