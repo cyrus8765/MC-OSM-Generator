@@ -34,7 +34,7 @@
 ## 为什么值得 Star
 
 - **不是"随机生成一座城"**：每一条路、每一栋楼、每一段河岸都能在 OSM 里找到来源；生成结果可复核、可拼接、可重复。
-- **不是"套壳 WorldEdit"**：NBT 标签、调色板位压缩、section 索引、区块编码全部手写，5,400+ 行纯 Python 内核。
+- **不是"套壳 WorldEdit"**：NBT 标签、调色板位压缩、section 索引、区块编码全部手写，6,100+ 行纯 Python 内核。
 - **不是"只能跑一次的实验"**：桌面端有 FIFO 批量队列、配置持久化、崩溃日志、窗口关闭保护、增量合并、GeoJSON 离线导入与多进程编码；Web 端有数据精算、比例尺换算、扁平 Blocks JSON 与一键 CLI 指令。
 
 ---
@@ -45,11 +45,11 @@
 | --- | --- | --- | --- | --- |
 | **Data Console**<br>`demo/app.html` | 浏览器直接打开，零构建 | Leaflet 深色地图 + 底部浮层 | 框选即算面积 / 区块 / MC 边界；导出扁平 Blocks JSON；生成 CLI 指令；iPhone Safari 单手可用 | 选地块、核对数据、把任务交给后端 |
 | **Streamlit**<br>`app.py` | `streamlit run app.py` | 赛博朋克深色网页 | 地图框选、一键生成、实时日志、zip / `.schem` / `preview.png` 下载 | 演示、局域网协作、快速出图 |
-| **Desktop**<br>`gui.py` | `python gui.py` 或双击启动器 | CustomTkinter 原生窗口 | **批量生成队列**、`[任务 i/N]` 进度、配置自动保存、线程安全日志、`crash_log.txt`、生成中关窗拦截 | Windows / macOS 日常生产 |
+| **Desktop**<br>`gui.py` | `python gui.py` 或双击启动器 | CustomTkinter 原生窗口 | **批量生成队列**、`[任务 i/N]` 进度、配置自动保存、线程安全日志、`crash_log.txt`、生成中关窗拦截、**三格式异步导出** | Windows / macOS 日常生产 |
 | **CLI**<br>`cli.py` | `python cli.py --bbox ...` | 无界面 | 可脚本化、可离线 OSM JSON、可指定 workers、适合服务器与 CI | 自动化、批量任务、二次开发 |
 | **FastAPI**<br>`server.py` | `uvicorn server:app --port 8000` | 静态页 + WebSocket | 不依赖 Streamlit 运行时，进度实时推送，易部署 | 自定义前端、多人共用 |
 
-所有入口共用同一个内核 `core.py`，参数语义与产物一致：存档目录、`.zip`、`.schem`、`preview.png`。
+所有入口共用同一个内核 `core.py`，参数语义与产物一致：存档目录、`.zip`、`.schem`、`.nbt`、`.obj/.mtl`、`preview.png`。
 
 ### v1.7 · ATLAS：四项生产级增强
 
@@ -59,6 +59,7 @@
 - **存档时光机**：覆盖 `.mca` 前自动备份到 `<world>/.backup/`，默认保留最近 5 份；右侧「时光机」页签可选中备份并一键回滚。
 - **夜间灯光**：高层建筑窗内侧放红石灯/海晶灯，住宅门口挂灯笼、花园插火把，步行街两侧立末地烛路灯；全部为静态光源，不接红石 dust，避免错误更新。
 - **真实群系**：按 bbox 纬度 + DEM 海拔映射雪原 / 热带 / 温带；高海拔雪块与浮冰、热带沙与红沙、温带橡树/白桦混合，树木同步切换云杉/丛林形态。
+- **全格式导出**：桌面端高级设置可勾选 `.schem` / `.nbt` / `.obj+.mtl`，生成成功后在工作线程异步导出到存档同级目录，日志实时显示方块数、顶点数与面数，不污染 `world/` 内部。
 - **仿高德搜索**：`demo/app.html` 增加暗色联想下拉、500ms 防抖、分类图标、距离/地址、`flyTo` 平滑飞行和 200m 选择框。
 
 ### 界面
@@ -113,14 +114,14 @@ Data Console（iPhone 尺寸实机截图，Inspector + 比例尺 + 导出）：
                     │  section indexing            │
                     └──────────────┬───────────────┘
                                    ▼
-        saves/<World>/region/*.mca · export.schem · preview.png · .zip
+        saves/<World>/region/*.mca · export.schem · export.nbt · export.obj/.mtl · preview.png · .zip
 ```
 
 ### 代码地图
 
 | 文件 | 职责 |
 | --- | --- |
-| `core.py` | 5,400+ 行内核：投影、栅格化、建筑 / 道路 / 水系 / 桥 / 地铁 / 植被、NBT / MCA 写入、增量差异合并、本地 OSM / GeoJSON、多进程编码、红石交通、POI、palette、插件钩子、自检、灰度预览、`.schem` |
+| `core.py` | 6,100+ 行内核：投影、栅格化、建筑 / 道路 / 水系 / 桥 / 地铁 / 植被、NBT / MCA 写入、增量差异合并、本地 OSM / GeoJSON、多进程编码、红石交通、POI、palette、插件钩子、自检、灰度预览、`.schem` / `.nbt` / `.obj` 导出 |
 | `gui.py` | CustomTkinter 桌面客户端：批量队列、线程 + `queue.Queue`、增量 / GeoJSON / PBF / 并发进程高级设置、动态预览、SFTP 直传、时光机回滚、配置持久化、崩溃兜底 |
 | `app.py` | Streamlit 前端：地图框选、参数面板、进度、下载 |
 | `demo/app.html` | 单文件 Data Console：Leaflet、Inspector、比例尺、Blocks JSON、CLI 指令 |
@@ -145,7 +146,7 @@ Data Console（iPhone 尺寸实机截图，Inspector + 比例尺 + 导出）：
 | **地铁** | `railway=subway` 在 Y=-30 挖 3×3 隧道、铺轨、9×9 站台、站名告示牌 |
 | **生态** | `landuse` / `natural` 改写地表与 `biomes`；L-system 橡树 / 云杉 / 白桦；道路两侧列植 |
 | **POI** | 公交站、ATM、厕所、长椅、便利店；无轮廓时生成 5×5 小卖部 |
-| **导出** | `.mca` 存档、`.zip`、`.schem`、`preview.png`、扁平 Blocks JSON |
+| **导出** | `.mca` 存档、`.zip`、`.schem`、`.nbt`、`.obj/.mtl`、`preview.png`、扁平 Blocks JSON |
 | **自检** | 逐列回读 region 文件，与内存期望逐格比对，输出问题清单 |
 
 ---
@@ -210,6 +211,16 @@ Web 端导出使用 Open-Meteo 的 10×10 高程采样，双线性插值到每�
 - **灰度切片预览**：内核每约 10% 区块用 PIL 画 256×256 灰度高度图（越高越白），先写 `.tmp.png` 再 `os.replace`；GUI 轮询 `mtime` 刷新，不会读到半张图。
 - **队列持久化**：任务队列增删、启动、完成、失败都会原子写入 `task_queue.json`；`done` 任务自动移除；启动时恢复 pending / error 任务；支持导入 / 导出任务列表。
 - **系统状态栏与防呆**：底部 20px 状态栏显示 CPU、内存、ETA；生成中拦截 `WM_DELETE_WINDOW`；路径不存在 / 世界已存在 / 目标为文件都有明确确认与拒绝逻辑；标题栏可检查 GitHub Release 更新。
+
+### 5.2 全格式导出：`.schem` / `.nbt` / `.obj`
+
+桌面端高级设置的「导出格式」区域提供三个独立复选框：
+
+- **创世神投影 `.schem`**：Sponge Schematic Version 2，VarInt `BlockData`，可直接给 WorldEdit / Litematica；
+- **原版结构 `.nbt`**：1.13+ structure 格式，包含 `size`、`palette`、`blocks`，箱子 / 告示牌等方块实体自动合并；
+- **3D 模型 `.obj + .mtl`**：纯手写文本，每个非空气方块 8 顶点 / 6 面，带相邻面剔除与按方块类型分配材质颜色。
+
+导出在生成任务的后台线程中执行，不阻塞 Tk 主循环；输出写到 `world_dir` 的上一级（通常是 `.minecraft/saves/`），文件名为 `[世界名].schem`、`[世界名].nbt`、`[世界名].obj`，不写入存档内部。`.schem` 与 `.nbt` 日志会打印方块总数，`.obj` 会打印顶点数和面数。
 
 ### 6. Web 端的"数据精算"而不是"花哨渲染"
 
@@ -323,9 +334,14 @@ result = core.generate_world(
 )
 
 print(result["world_dir"])
+
+# 生成后导出其他格式；world_dir 可直接作为 blocks_data 传入
+core.export_to_sponge_schem(result["world_dir"], "./OSMWorld.schem")
+core.export_to_structure_nbt(result["world_dir"], "./OSMWorld.nbt")
+core.export_to_obj(result["world_dir"], "./OSMWorld.obj")
 ```
 
-生成的存档直接放进 `.minecraft/saves/` 就能进入；`export.schem` 可用 WorldEdit / Litematica 读取。
+生成的存档直接放进 `.minecraft/saves/` 就能进入；`export.schem` 可用 WorldEdit / Litematica 读取，`.nbt` 可导入结构方块，`.obj` 可进 Blender。
 
 ---
 
@@ -346,7 +362,8 @@ print(result["world_dir"])
 - [ ] USGS 3DEP / Mapbox Terrain-RGB / SRTM 离线高程包
 - [ ] 存档修复模式：按区块重生成并覆盖，救回被 TNT 炸坏的地图
 - [ ] 材质包感知的建筑配色
-- [ ] PyInstaller 一键打包（`--add-data` 带上静态页与图标）
+- [x] PyInstaller 一键打包（`--add-data` 带上静态页与图标）
+- [x] GitHub Actions Windows 自动构建（GUI + CLI，Artifacts 交付）
 - [ ] Data Console 增加 GeoJSON 原始数据导出与网络诊断面板
 
 ---
