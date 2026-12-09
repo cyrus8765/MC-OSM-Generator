@@ -320,7 +320,7 @@ Windows 构建由 GitHub Actions `build-windows` 完成：Python 3.11 + `windows
 几个容易写反的点：
 
 - **流式不是加速开关。** 2048 会因 `map_size > 512` 强制流式，传 `--no-stream` 也不会关闭；它的作用是用磁盘换内存，SSD 上更稳，HDD 上可能更慢。要加速应先把临时目录放到 SSD，而不是把“开流式”当成提速手段。
-- **`workers` 不是越大越快。** 它应以物理核心数为上限：4 核用 3–4，8 核用 6–8；超过核心数只会增加 IPC 和内存。流式 + 高 `workers` 还会抬高峰值内存，与 2GB 目标冲突。
+- **`workers` 不是越大越快。** 它应以物理核心数为上限，通常留 1 核给主进程：4 核用 3，8 核用 7，默认 1 是保守值；超过核心数只会增加 IPC 和内存。流式 + 高 `workers` 还会抬高峰值内存，与 2GB 目标冲突。
 - **真正有效的加速**：缩小 bbox / `map_size`，用本地 `.pbf` / `.osm` 避开 Overpass，CLI 草稿阶段用 `--no-verify`，避免同时导出 `.obj` / `.schem`，并把流式临时目录（API 的 `stream_cache_dir`）放到 SSD。
 - 记住数量级：2048 是 **16 个 Region**，不是 16,384 个 Region；16,384 是 chunk 数。
 
