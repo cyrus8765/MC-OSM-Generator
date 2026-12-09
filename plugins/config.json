@@ -1,0 +1,179 @@
+{
+  "schema_version": 1,
+  "plugins": {
+    "battle_royale": {
+      "schema": [
+        {
+          "key": "max_chests",
+          "label": "战利品箱数量",
+          "type": "int",
+          "default": 5,
+          "help": "除最高楼信标外，随机楼顶最多放置多少个战利品箱。",
+          "placeholder": "",
+          "min": 1,
+          "max": 12,
+          "step": 1
+        },
+        {
+          "key": "beacon_on",
+          "label": "最高楼信标",
+          "type": "bool",
+          "default": true,
+          "help": "关闭后只生成战利品箱，不放置最高楼信标。",
+          "placeholder": ""
+        },
+        {
+          "key": "loot_theme",
+          "label": "战利品主题",
+          "type": "choice",
+          "default": "mixed",
+          "help": "控制箱子使用的原版战利品表类型。",
+          "placeholder": "",
+          "choices": [
+            {
+              "value": "mixed",
+              "label": "混合（地牢/矿洞/村庄）"
+            },
+            {
+              "value": "military",
+              "label": "军事（掠夺者前哨）"
+            },
+            {
+              "value": "village",
+              "label": "村庄（武器匠）"
+            }
+          ]
+        }
+      ],
+      "values": {
+        "max_chests": 5,
+        "beacon_on": true,
+        "loot_theme": "mixed"
+      }
+    },
+    "parkour_generator": {
+      "schema": [
+        {
+          "key": "block",
+          "label": "方块类型",
+          "type": "choice",
+          "default": "minecraft:slime_block",
+          "help": "跑酷路线的主方块；海晶灯会额外发光，适合夜景。",
+          "placeholder": "",
+          "choices": [
+            {
+              "value": "minecraft:slime_block",
+              "label": "粘液块（弹性）"
+            },
+            {
+              "value": "minecraft:honey_block",
+              "label": "蜂蜜块（缓慢）"
+            },
+            {
+              "value": "minecraft:packed_ice",
+              "label": "浮冰（滑行）"
+            },
+            {
+              "value": "minecraft:sea_lantern",
+              "label": "海晶灯（发光）"
+            },
+            {
+              "value": "minecraft:gold_block",
+              "label": "金块（醒目）"
+            }
+          ]
+        },
+        {
+          "key": "step",
+          "label": "间隔距离",
+          "type": "int",
+          "default": 3,
+          "help": "沿道路每隔多少格放一块；越大越难跳。",
+          "placeholder": "",
+          "min": 1,
+          "max": 12,
+          "step": 1
+        },
+        {
+          "key": "height",
+          "label": "离地高度",
+          "type": "int",
+          "default": 4,
+          "help": "路线相对地面的高度（格）。",
+          "placeholder": "",
+          "min": 2,
+          "max": 20,
+          "step": 1
+        },
+        {
+          "key": "max_blocks",
+          "label": "最大方块数",
+          "type": "int",
+          "default": 700,
+          "help": "防止在超大地图上生成过多跑酷方块。",
+          "placeholder": "",
+          "min": 100,
+          "max": 3000,
+          "step": 50
+        },
+        {
+          "key": "checkpoint_every",
+          "label": "检查点间隔",
+          "type": "int",
+          "default": 14,
+          "help": "每隔多少个采样点放一盏海晶灯 checkpoint。",
+          "placeholder": "",
+          "min": 4,
+          "max": 50,
+          "step": 1
+        }
+      ],
+      "values": {
+        "block": "minecraft:slime_block",
+        "step": 3,
+        "height": 4,
+        "max_blocks": 700,
+        "checkpoint_every": 14
+      }
+    },
+    "star_mapper": {
+      "schema": [
+        {
+          "key": "y_level",
+          "label": "星座高度",
+          "type": "int",
+          "default": 300,
+          "help": "星座所在的 Y 高度；300 以上不会影响城市建筑。",
+          "placeholder": "",
+          "min": 240,
+          "max": 318,
+          "step": 1
+        },
+        {
+          "key": "scale",
+          "label": "星座尺寸",
+          "type": "int",
+          "default": 0,
+          "help": "0 表示按地图宽度自动计算；越大星座越铺开。",
+          "placeholder": "",
+          "min": 0,
+          "max": 60,
+          "step": 1
+        },
+        {
+          "key": "mix_end_rod",
+          "label": "混合末地烛",
+          "type": "bool",
+          "default": true,
+          "help": "开启后用海晶灯和末地烛混排，关闭则全部使用海晶灯。",
+          "placeholder": ""
+        }
+      ],
+      "values": {
+        "y_level": 300,
+        "scale": 0,
+        "mix_end_rod": true
+      }
+    }
+  }
+}
