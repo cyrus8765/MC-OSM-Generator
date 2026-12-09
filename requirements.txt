@@ -16,3 +16,6 @@ numpy>=1.24.0
 
 # 高程：GeoTIFF / DEM 读取（不装也能跑，会自动回退到灰度图）
 rasterio>=1.3.9
+# 原生桌面客户端（gui.py）
+customtkinter>=5.2.2
+psutil>=5.9.0
