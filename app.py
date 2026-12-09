@@ -362,11 +362,38 @@ def pack_world(world_dir, level_name=None):
 
 
 def default_saves_dir():
-    """Windows 上就是 %APPDATA%\\.minecraft\\saves，其它系统退回用户目录。"""
+    """Windows 上是 %APPDATA%\\.minecraft\\saves；其它系统优先用户目录，不可写则退到临时目录。"""
     appdata = os.getenv("APPDATA")
     if appdata:
         return os.path.join(appdata, ".minecraft", "saves")
-    return os.path.join(os.path.expanduser("~"), ".minecraft", "saves")
+    candidate = os.path.join(os.path.expanduser("~"), ".minecraft", "saves")
+    try:
+        os.makedirs(candidate, exist_ok=True)
+        probe = os.path.join(candidate, ".mc_write_probe")
+        with open(probe, "w") as fh:
+            fh.write("1")
+        os.remove(probe)
+        return candidate
+    except Exception:
+        return os.path.join(tempfile.gettempdir(), "mc_saves")
+
+
+def writable_root(path):
+    """把用户填的目录变成一定可写的落盘根目录：写不了就退到 /tmp。"""
+    path = (path or "").strip()
+    try:
+        if path:
+            os.makedirs(path, exist_ok=True)
+            probe = os.path.join(path, ".mc_write_probe")
+            with open(probe, "w") as fh:
+                fh.write("1")
+            os.remove(probe)
+            return path
+    except Exception:
+        pass
+    fallback = os.path.join(tempfile.gettempdir(), "mc_saves")
+    os.makedirs(fallback, exist_ok=True)
+    return fallback
 
 
 def walk_points(node, acc):
@@ -445,7 +472,8 @@ left, right = st.columns([6, 4], gap="large")
 # ============================================================================
 with left:
     m = folium.Map(location=list(DEFAULT_CENTER), zoom_start=DEFAULT_ZOOM,
-                   tiles="OpenStreetMap", control_scale=True)
+                   tiles="https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png",
+                   attr="© OpenStreetMap contributors · HOT", control_scale=True)
 
     Draw(
         export=False,
@@ -598,7 +626,7 @@ with right:
                 with st.spinner("正在生成地图，请稍候"):
                     result = core.generate_world(
                         bbox=bbox,
-                        save_path=os.path.abspath(os.path.join(saves_dir, world_name)),
+                        save_path=os.path.abspath(os.path.join(writable_root(saves_dir), world_name)),
                         status_callback=on_progress,
                         map_size=int(map_size),
                         use_osm=bool(use_osm),
