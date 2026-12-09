@@ -14,6 +14,7 @@
 [![Streamlit](https://img.shields.io/badge/Streamlit-web%20UI-FF4B4B?style=flat-square&logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![License](https://img.shields.io/badge/license-MIT-black?style=flat-square)](LICENSE)
 
+[**Windows EXE**](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest) ·
 [**Live Demo**](https://mc-osm-generator-gtkow3q74wqo28wqgxb43y.streamlit.app) ·
 [**Data Console**](demo/app.html) ·
 [**GitHub**](https://github.com/cyrus8765/MC-OSM-Generator)
@@ -44,6 +45,7 @@
 
 | 入口 | 启动方式 | 界面 | 核心优势 | 适合 |
 | --- | --- | --- | --- | --- |
+| **Windows EXE**<br>`MC-OSM-Generator.exe` | 从 [v2.1.3 Release](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest) 下载 zip，解压后双击；命令行用 `MC-OSM-CLI.exe` | CustomTkinter 原生窗口 | **免 Python 环境**；GUI + CLI 两个独立 EXE；内置 `plugins/config.json`、`plugins.json` 与 `customtkinter/assets`；断网也能加载官方插件 | Windows 10/11 最终用户 |
 | **Data Console**<br>`demo/app.html` | 浏览器直接打开，零构建 | Leaflet 深色地图 + 底部浮层 | 框选即算面积 / 区块 / MC 边界；导出扁平 Blocks JSON；生成 CLI 指令；iPhone Safari 单手可用 | 选地块、核对数据、把任务交给后端 |
 | **Streamlit**<br>`app.py` | `streamlit run app.py` | 赛博朋克深色网页 | 地图框选、一键生成、实时日志、zip / `.schem` / `preview.png` 下载 | 演示、局域网协作、快速出图 |
 | **Desktop**<br>`gui.py` | `python gui.py` 或双击启动器 | CustomTkinter 原生窗口 | **批量生成队列**、`[任务 i/N]` 进度、配置自动保存、线程安全日志、`crash_log.txt`、生成中关窗拦截、**三格式异步导出** | Windows / macOS 日常生产 |
@@ -311,7 +313,16 @@ Web 端导出使用 Open-Meteo 的 10×10 高程采样，双线性插值到每�
 
 ## 快速开始
 
-### 1. 安装
+### Windows 免安装 EXE（推荐最终用户）
+
+从 [v2.1.3 Release](https://github.com/cyrus8765/MC-OSM-Generator/releases/tag/v2.1.3) 下载：
+`MC-OSM-Generator-v2.1.3-windows.zip` → 解压 → 双击 `MC-OSM-Generator.exe`。
+
+- `MC-OSM-Generator.exe`：图形界面，内置主题资源、官方插件与插件索引。
+- `MC-OSM-CLI.exe`：无界面命令行，参数与 `python cli.py` 一致。
+- 两个 EXE 都是单文件，不需要安装 Python；首次启动会在 EXE 同级目录释放 `plugins/` 和 `plugins.json`，断网也能看到官方插件。
+
+### 1. 安装（源码运行）
 
 ```bash
 git clone https://github.com/cyrus8765/MC-OSM-Generator.git
