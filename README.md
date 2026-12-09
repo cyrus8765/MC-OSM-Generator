@@ -34,7 +34,7 @@
 ## 为什么值得 Star
 
 - **不是"随机生成一座城"**：每一条路、每一栋楼、每一段河岸都能在 OSM 里找到来源；生成结果可复核、可拼接、可重复。
-- **不是"套壳 WorldEdit"**：NBT 标签、调色板位压缩、section 索引、区块编码全部手写，6,100+ 行纯 Python 内核。
+- **不是"套壳 WorldEdit"**：NBT 标签、调色板位压缩、section 索引、区块编码全部手写，8,000+ 行纯 Python 内核。
 - **不是"只能跑一次的实验"**：桌面端有 FIFO 批量队列、配置持久化、崩溃日志、窗口关闭保护、增量合并、GeoJSON 离线导入与多进程编码；Web 端有数据精算、比例尺换算、扁平 Blocks JSON 与一键 CLI 指令。
 
 ---
@@ -86,6 +86,14 @@
 - **安全下载**：下载在子线程执行，2 MB 上限、UTF-8 语法编译检查、SHA256 校验可选；下载成功后原子替换并热加载。
 - **官方插件**：`star_mapper.py`（经纬度星空）、`parkour_generator.py`（街道粘液块跑酷）、`battle_royale.py`（楼顶信标 + 战利品箱）；`plugin_template.py` 提供第三方模板，不会被自动加载。
 - **云端索引**：独立仓库 <https://github.com/cyrus8765/MC-OSM-Plugins> 提供 `plugins.json` 与官方插件 raw 下载地址；桌面版把索引一起打包，断网也能看到内置条目。
+
+### v2.1.0 · STREAMING EXPORT：Region NBT 流式导出
+
+- **Region NBT 临时缓存**：`map_size >= 384` 时，每个 32×32 区块 Region 的 Chunk NBT 先写入 `tempfile.mkdtemp()` 下的 `.nbtcache`，不再把整城区块同时留在内存。
+- **按 Region 合并 `.mca`**：全部 Region 生成完后逐个读回、`write_region()` 合并；每完成一个 Region 立即 `entries.clear()`、删除缓存并 `gc.collect()`。
+- **内存阈值降载**：`psutil` 读取当前进程 RSS，超过 `STREAM_MEMORY_LIMIT_MB`（默认 2048 MB）时输出 `[!] 内存达到阈值，已执行流式降载`，并触发 `gc.collect()`；`extras` / `ground` 的 `ChunkSpool` 分片同时按 Region 执行 `purge_region()`。
+- **增量模式兼容**：`incremental=True` 下每个 Region 合并时仍读取旧 `.mca` 并保留旧非空气方块，玩家基地不会被流式写入覆盖。
+- **超大地图回归**：64 / 544 / 1024 / 2048 格、纯地形与 OSM 插件链路、`workers=2`、流式 `.schem` 均已通过；2048 格纯地形生成 16,384 区块、16 个 Region，约 100 秒。
 
 ### 界面
 
