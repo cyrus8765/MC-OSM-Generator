@@ -22,6 +22,9 @@ import core
 BUILD_RE = re.compile(r"生成建筑\s*(\d+)\s*/\s*(\d+)")
 
 
+CURRENT_VERSION = "2.1.0"
+
+
 def _configure_stdio():
     """Windows 控制台默认可能是 cp1252，中文 help/日志会直接抛 UnicodeEncodeError。"""
     for stream in (sys.stdout, sys.stderr):
@@ -84,6 +87,8 @@ def main(argv=None):
     _configure_stdio()
     ap = argparse.ArgumentParser(
         prog="cli.py", description="现实世界 → Minecraft 存档（无界面版）")
+    ap.add_argument("--version", action="version",
+                    version="MC-OSM-CLI %s" % CURRENT_VERSION)
     ap.add_argument("--bbox", required=True,
                     help="south,west,north,east，例如 47.3720,8.5380,47.3800,8.5480")
     ap.add_argument("--size", type=int, default=96, help="地图边长（方块），默认 96")
@@ -199,6 +204,7 @@ def main(argv=None):
             print("[!] 打包失败：%s" % exc, file=sys.stderr)
 
     summary = {
+        "version": CURRENT_VERSION,
         "ok": bool(result.get("ok")),
         "problems": (result.get("verify") or {}).get("problems", 0),
         "world_dir": result.get("world_dir"),
