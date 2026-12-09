@@ -1,0 +1,80 @@
+name: build-windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Windows PyInstaller build
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install "pyinstaller>=6.0"
+
+      - name: Build GUI executable
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean MC-OSM-Generator.spec
+          if (!(Test-Path "dist/MC-OSM-Generator.exe")) {
+            throw "GUI executable not found: dist/MC-OSM-Generator.exe"
+          }
+
+      - name: Build CLI executable
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean cli.spec
+          if (!(Test-Path "dist/MC-OSM-CLI.exe")) {
+            throw "CLI executable not found: dist/MC-OSM-CLI.exe"
+          }
+
+      - name: Smoke test CLI
+        shell: pwsh
+        run: |
+          .\dist\MC-OSM-CLI.exe --help
+          if ($LASTEXITCODE -ne 0) {
+            throw "CLI --help failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Show build artifacts
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -Recurse |
+            Select-Object FullName, Length |
+            Format-Table -AutoSize
+
+      - name: Zip dist folder
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist\* -DestinationPath MC-OSM-Generator-windows.zip -Force
+          Get-Item MC-OSM-Generator-windows.zip |
+            Format-List Name, Length, FullName
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: MC-OSM-Generator-windows
+          path: MC-OSM-Generator-windows.zip
+          if-no-files-found: error
+          retention-days: 14
