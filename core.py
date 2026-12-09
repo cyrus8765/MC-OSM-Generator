@@ -5334,7 +5334,8 @@ def build_chunks(jobs, workers=1, emit=None, on_result=None, max_workers=None,
     ProcessPoolExecutor 区块流水线。
     每个 job 是轻量 dict：{"cx","cz","cols","extras","ents","entities"}；
     父进程只负责收 NBT bytes 并汇总 entries，子进程不碰 region 文件。
-    任意任务失败或 300s 超时 -> 取消剩余任务并回退串行，避免死锁。
+    使用 executor.map(..., chunksize=16) 批量派发，减少 IPC 开销；
+    子进程异常 -> 取消剩余任务并回退串行；touched 去重避免重复计数。
     """
     jobs = list(jobs)
     out = []

@@ -82,8 +82,8 @@ CRASH_LOG = os.path.join(APP_DIR, "crash_log.txt")
 
 GITHUB_URL = "https://github.com/cyrus8765/MC-OSM-Generator"
 PROJECT_NAME = "MC-OSM-Generator"
-VERSION = "v1.7 · ATLAS"
-CURRENT_VERSION = "1.7.0"
+VERSION = "v1.8 · STREAM"
+CURRENT_VERSION = "1.8.0"
 RELEASE_API = "https://api.github.com/repos/cyrus8765/MC-OSM-Generator/releases/latest"
 
 BG = "#0b0f17"
@@ -105,6 +105,8 @@ TEMPLATES = {
     "小镇 · 128": 128,
     "大城市 · 256": 256,
     "超大城市 · 384": 384,
+    "巨无霸 · 1024": 1024,
+    "极限 · 2048": 2048,
 }
 
 # GUI 没有 Leaflet，但提供同样语义的智能地名联想。F5 前先搜地点，
