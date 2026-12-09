@@ -62,7 +62,7 @@ def percent_from_line(line, current):
         pct = max(pct, 72.0)
     if "植被" in line or "行道树" in line:
         pct = max(pct, 80.0)
-    if "写入区块" in line or "编码区块" in line:
+    if "写入区块" in line or "编码区块" in line or "流式区块" in line:
         pct = max(pct, 88.0)
     if "俯视预览图" in line:
         pct = max(pct, 94.0)
@@ -96,6 +96,13 @@ def main(argv=None):
     ap.add_argument("--osm-json", default="", help="离线 OSM JSON（不联网时用）")
     ap.add_argument("--heightmap", default="", help="灰度高程图 / GeoTIFF 路径")
     ap.add_argument("--no-verify", action="store_true", help="跳过逐格自检（更快）")
+    ap.add_argument("--no-datapack", action="store_true", help="不生成 DataPack")
+    ap.add_argument("--no-create", action="store_true", help="不生成 Create 静态工厂")
+    ap.add_argument("--stream", dest="streaming", action="store_true",
+                    help="强制流式写盘（大图推荐）")
+    ap.add_argument("--no-stream", dest="streaming", action="store_false",
+                    help="关闭流式写盘（仅建议 <=512 小图）")
+    ap.set_defaults(streaming=None)
     ap.add_argument("--quiet", action="store_true", help="只输出最终 JSON")
     args = ap.parse_args(argv)
 
@@ -105,7 +112,7 @@ def main(argv=None):
         print("[x] %s" % exc, file=sys.stderr)
         return 2
 
-    size = max(32, min(256, int(args.size)))
+    size = max(16, min(4096, int(args.size)))
     name = (args.name or "OSMWorld").strip() or "OSMWorld"
     out_dir = os.path.abspath(args.out or os.path.join(os.getcwd(), name))
     parent = os.path.dirname(out_dir) or "."
@@ -141,6 +148,9 @@ def main(argv=None):
             schematic=bool(args.schem),
             workers=int(args.workers or 1),
             run_verify=not args.no_verify,
+            streaming=args.streaming,
+            datapack_on=not bool(args.no_datapack),
+            create_on=not bool(args.no_create),
         )
     except KeyboardInterrupt:
         print("\n[x] 已中断", file=sys.stderr)

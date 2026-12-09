@@ -55,12 +55,26 @@
 
 - **PBF 离线导入**：`core.py` 自带纯 Python OSM PBF 解析，支持 `.pbf` / `.osm.pbf`，不再依赖 osmium / pyrosm；本地文件优先，网络只作为回退。
 - **安全增量**：`incremental=True` 默认保留所有旧非空气方块，只填补旧空气格，玩家基地不会被新生成覆盖；危险覆盖需显式打开 `incremental_overwrite=True`。
-- **SFTP 一键部署**：桌面端网络页签填服务器、端口、账号/密钥和远程 `world` 目录，生成后自动压缩 `region/`、断点续传、远端解压；底部状态栏显示 MB/s 与 ETA。
+- **SFTP 一键部署**：桌面端网络页签填服务器、端口、账号/密钥和远程 `world` 目录，生成后自动压缩 `region/`、断点续传并上传；不执行远端解压、重启或接管命令。底部状态栏显示 MB/s 与 ETA。
 - **存档时光机**：覆盖 `.mca` 前自动备份到 `<world>/.backup/`，默认保留最近 5 份；右侧「时光机」页签可选中备份并一键回滚。
 - **夜间灯光**：高层建筑窗内侧放红石灯/海晶灯，住宅门口挂灯笼、花园插火把，步行街两侧立末地烛路灯；全部为静态光源，不接红石 dust，避免错误更新。
 - **真实群系**：按 bbox 纬度 + DEM 海拔映射雪原 / 热带 / 温带；高海拔雪块与浮冰、热带沙与红沙、温带橡树/白桦混合，树木同步切换云杉/丛林形态。
 - **全格式导出**：桌面端高级设置可勾选 `.schem` / `.nbt` / `.obj+.mtl`，生成成功后在工作线程异步导出到存档同级目录，日志实时显示方块数、顶点数与面数，不污染 `world/` 内部。
 - **仿高德搜索**：`demo/app.html` 增加暗色联想下拉、500ms 防抖、分类图标、距离/地址、`flyTo` 平滑飞行和 200m 选择框。
+
+### v1.8 · 流式大图 / Create 工厂 / DataPack
+
+- **流式落盘防 OOM**：`map_size >= 384` 自动启用 `ChunkSpool` + 单 region 流式写盘；2048×2048 按 32×32 区块写出 `r.x.z.mca`，不再把所有建筑列和区块 NBT 同时塞进内存。
+- **多进程 chunksize=16**：`build_chunks()` 改用 `ProcessPoolExecutor.map(..., chunksize=16)`，减少主/子进程 pickle 与管道通信开销。
+- **Docker 无头模式**：`Dockerfile` + `headless_server.py`，只需 `-e BBOX="south,west,north,east"`、`-e MAP_SIZE=2048` 和 `-v output:/data`，容器后台静默生成，不启动 GUI。
+- **车道级路网**：解析 OSM `lanes` / `oneway` / `sidewalk`；双车道及以上铺两条黄色实线，真实路口生成斑马线，主干道两侧强制生成高 1 格的平滑石人行道。
+- **立面精准映射**：`building:levels` 缺失时按多边形面积推算；高层每两层生成倒放楼梯阳台，临街底商生成落地玻璃。
+- **土地分类覆盖**：`landuse=farmland` 种成熟小麦，`landuse=forest` 额外密植树，`landuse=residential` 空地生成草方块与矮灌木。
+- **FIT_EXISTING 接缝**：旧边界向新区域做线性插值，再做邻格坡度限制，避免垂直地形墙；旧区块内部和玩家基地不被改写。
+- **Create 静态工厂**：识别 `man_made=works`，厂房内部生成 `create:shaft` / `create:cogwheel` / `create:large_cogwheel` / `create:mechanical_press` / `create:depot` 静态产线。
+- **标准 DataPack**：额外生成 `datapacks/mc_osm_city/`，包含 `pack.mcmeta`、结构 NBT、`worldgen/structure`、`template_pool`、`structure_set`；支持 `/locate structure mc_osm:city` 和 `/place structure mc_osm:city ~ ~ ~`。
+- **纯 SFTP**：只压缩 `region/` 并通过 SFTP 上传 zip；不再执行远端 `unzip`、重启或任何接管命令。
+- **时光机**：多 region 时按每个 `r.x.z.mca` 分别保留最近 5 份备份，GUI 一键回滚。
 
 ### 界面
 
@@ -121,7 +135,7 @@ Data Console（iPhone 尺寸实机截图，Inspector + 比例尺 + 导出）：
 
 | 文件 | 职责 |
 | --- | --- |
-| `core.py` | 6,100+ 行内核：投影、栅格化、建筑 / 道路 / 水系 / 桥 / 地铁 / 植被、NBT / MCA 写入、增量差异合并、本地 OSM / GeoJSON、多进程编码、红石交通、POI、palette、插件钩子、自检、灰度预览、`.schem` / `.nbt` / `.obj` 导出 |
+| `core.py` | 7,200+ 行内核：投影、栅格化、建筑 / 道路 / 水系 / 桥 / 地铁 / 植被、NBT / MCA 写入、增量差异合并、本地 OSM / GeoJSON、多进程编码、红石交通、POI、palette、插件钩子、自检、灰度预览、`.schem` / `.nbt` / `.obj` 导出、流式 region 写盘、DataPack、Create 工厂 |
 | `gui.py` | CustomTkinter 桌面客户端：批量队列、线程 + `queue.Queue`、增量 / GeoJSON / PBF / 并发进程高级设置、动态预览、SFTP 直传、时光机回滚、配置持久化、崩溃兜底 |
 | `app.py` | Streamlit 前端：地图框选、参数面板、进度、下载 |
 | `demo/app.html` | 单文件 Data Console：Leaflet、Inspector、比例尺、Blocks JSON、CLI 指令 |
@@ -129,6 +143,7 @@ Data Console（iPhone 尺寸实机截图，Inspector + 比例尺 + 导出）：
 | `mc-osm-studio.html` | 单文件 3D Studio：Three.js 体素、Web Worker、localStorage 选区缓存 |
 | `server.py` / `index.html` | FastAPI + WebSocket 的前后端分离入口 |
 | `cli.py` | 标准库 argparse 的无界面入口 |
+| `headless_server.py` / `Dockerfile` | 无头容器入口：`BBOX` 环境变量 + `/data` 卷，后台静默生成 |
 | `ios_server.py` | iOS 局域网 / 移动端适配服务 |
 
 ---
@@ -315,7 +330,21 @@ python cli.py \
 python cli.py --bbox ... --osm-json ./osm_zurich.json --size 96
 ```
 
-### 6. Python API
+### 6. Docker 无头生成
+
+```bash
+docker build -t mc-osm-generator .
+docker run --rm -v "$PWD/output:/data" \
+  -e BBOX="39.90,116.39,39.92,116.42" \
+  -e WORLD_NAME="BeijingCity" \
+  -e MAP_SIZE=2048 \
+  -e WORKERS=4 \
+  mc-osm-generator
+```
+
+容器只需 `BBOX`；输出在 `/data/<WORLD_NAME>`，日志直接走 stdout，适合 Pterodactyl / 面板服 / NAS 定时任务。`DATAPACK=0`、`CREATE_FACTORY=0`、`USE_OSM=0`、`LOCAL_OSM=/data/city.osm.pbf` 等环境变量都可覆盖。
+
+### 7. Python API
 
 ```python
 import core
@@ -330,6 +359,9 @@ result = core.generate_world(
     bridge_on=True,       # 真实参数，不是全局常量
     metro_on=True,        # 关闭后跳过 subway 解析
     schematic=False,      # 改用下方 export_to_* 按需导出
+    streaming=True,       # 2048 大图必开；默认按尺寸自动
+    datapack_on=True,     # 额外生成 /locate 数据包
+    create_on=True,       # man_made=works 内部生成 Create 静态工厂
     workers=4,
 )
 
@@ -339,6 +371,10 @@ print(result["world_dir"])
 core.export_to_sponge_schem(result["world_dir"], "./OSMWorld.schem")
 core.export_to_structure_nbt(result["world_dir"], "./OSMWorld.nbt")
 core.export_to_obj(result["world_dir"], "./OSMWorld.obj")
+
+# DataPack 已由 generate_world(datapack_on=True) 自动写入：
+# result["datapack_root"]/data/mc_osm/structures/city.nbt
+# 游戏内：/locate structure mc_osm:city
 ```
 
 生成的存档直接放进 `.minecraft/saves/` 就能进入；`export.schem` 可用 WorldEdit / Litematica 读取，`.nbt` 可导入结构方块，`.obj` 可进 Blender。
@@ -347,7 +383,9 @@ core.export_to_obj(result["world_dir"], "./OSMWorld.obj")
 
 ## 性能与边界
 
-- 默认建议 `map_size=128`；512 以上在 Web Inspector 会提示"偏大"，建议分块生成后拼接。
+- 默认建议 `map_size=128`；384 以上自动切流式落盘，512 以上强制多 region（`r.x.z.mca`），2048 也能在 8GB 内存机器上跑。
+- 大地图优先用 `streaming=True` + `workers`；`.obj` 导出会把面数放大，2048 全城导出请预留磁盘和时间。
+- `FIT_EXISTING` 接缝会做线性插值与坡度限制；旧区块内部和玩家基地不会被改写。
 - 区块编码支持多进程；fork 平台下继承全局快照，Windows 使用 `spawn` + `_chunk_worker_init` 注入同一份运行态，避免数据串味；并行失败会自动回退串行。
 - 增量模式跳过逐格自检：旧存档里的玩家方块本来就不在本次生成预期里，强行自检只会把基地误报成"问题"。
 - Web 导出设置硬上限：**300,000 个方块 / 80,000 个地形柱**，超出会截断并在日志中提示；这是为了避免 iOS Safari 内存被一次性打爆。
