@@ -27,7 +27,6 @@ import platform
 import posixpath
 import queue
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -151,6 +150,8 @@ def default_config():
         "export_schem": False,
         "export_nbt": False,
         "export_obj": False,
+        "datapack_on": True,
+        "create_on": True,
         "bridge_on": True,
         "metro_on": True,
         "tree_on": True,
@@ -1183,6 +1184,20 @@ class App(ctk.CTk):
             border_color="#2a3a50", checkmark_color="#031018",
             text_color=TEXT, font=("Microsoft YaHei UI", 11)
         ).grid(row=2, column=0, sticky="w", pady=(0, 3))
+        self.chk_datapack = ctk.BooleanVar(value=True)
+        self.chk_create = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            export_box, text="DataPack（/locate 城市）", variable=self.chk_datapack,
+            onvalue=True, offvalue=False, fg_color=CYAN, hover_color=CYAN,
+            border_color="#2a3a50", checkmark_color="#031018",
+            text_color=TEXT, font=("Microsoft YaHei UI", 11)
+        ).grid(row=3, column=0, sticky="w", pady=(0, 3))
+        ctk.CTkCheckBox(
+            export_box, text="Create 静态工厂（man_made=works）", variable=self.chk_create,
+            onvalue=True, offvalue=False, fg_color=CYAN, hover_color=CYAN,
+            border_color="#2a3a50", checkmark_color="#031018",
+            text_color=TEXT, font=("Microsoft YaHei UI", 11)
+        ).grid(row=4, column=0, sticky="w", pady=(0, 3))
         ToolTip(export_box,
                 "导出到存档所在 saves 目录，不写入 world 内部；\n"
                 "生成结束后在后台线程执行，UI 不会卡死。")
@@ -1253,7 +1268,7 @@ class App(ctk.CTk):
                       hover_color="#1b2836", border_width=1, border_color="#233043",
                       text_color=GREEN, command=self._test_sftp).grid(row=0, column=1, padx=(4, 0))
         self.lbl_sftp_status = ctk.CTkLabel(
-            f, text="支持断点续传 / 自动解压覆盖；大文件失败会保留 .part。",
+            f, text="支持断点续传；只上传 zip 压缩包，不执行远端解压、重启或接管命令。大文件失败会保留 .part。",
             font=("Microsoft YaHei UI", 8), text_color=DIM, anchor="w")
         self.lbl_sftp_status.grid(row=8, column=0, sticky="w", pady=(0, 6))
 
@@ -1366,14 +1381,22 @@ class App(ctk.CTk):
         return client, client.open_sftp()
 
     @staticmethod
-    def _ssh_exec(client, command, timeout=90):
-        stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
-        code = stdout.channel.recv_exit_status()
-        err = stderr.read().decode("utf-8", "replace").strip()
-        out = stdout.read().decode("utf-8", "replace").strip()
-        if code != 0:
-            raise RuntimeError("远程命令失败（%d）：%s" % (code, (err or out)[:300]))
-        return out
+    def _sftp_makedirs(sftp, remote_dir):
+        """只用 SFTP 协议逐级建目录，不执行任何远端 shell 命令。"""
+        remote_dir = str(remote_dir or "/").replace("\\", "/")
+        if not remote_dir.startswith("/"):
+            remote_dir = "/" + remote_dir
+        current = ""
+        for part in [p for p in remote_dir.split("/") if p]:
+            current += "/" + part
+            try:
+                sftp.stat(current)
+            except IOError:
+                try:
+                    sftp.mkdir(current)
+                except IOError:
+                    # 并发/权限场景再 stat 一次，仍失败就交给后续上传报错
+                    sftp.stat(current)
 
     def _sftp_progress(self, pct, speed, eta, msg=""):
         self.log_queue.put(("__sftp_progress__", (pct, speed, eta, msg)))
@@ -1438,7 +1461,7 @@ class App(ctk.CTk):
                 sftp = None
                 try:
                     client, sftp = self._sftp_client(cfg)
-                    self._ssh_exec(client, "mkdir -p %s" % shlex.quote(remote_dir))
+                    self._sftp_makedirs(sftp, remote_dir)
                     try:
                         offset = int(sftp.stat(remote_part).st_size)
                     except IOError:
@@ -1471,20 +1494,13 @@ class App(ctk.CTk):
                     except IOError:
                         pass
                     sftp.rename(remote_part, remote_zip)
-                    # 服务器端解压：优先 unzip，缺失时用 python3 -m zipfile
-                    cmd = ("cd %s && (unzip -o %s -d %s || "
-                           "python3 -m zipfile -e %s %s)") % (
-                        shlex.quote(remote_dir), shlex.quote(remote_zip),
-                        shlex.quote(remote_dir), shlex.quote(remote_zip),
-                        shlex.quote(remote_dir))
-                    self._ssh_exec(client, cmd, timeout=180)
-                    try:
-                        sftp.remove(remote_zip)
-                    except IOError:
-                        pass
-                    self._sftp_progress(100, 0.0, 0, "上传并解压完成")
+                    # 纯 SFTP：只上传 zip，不执行远端解压、重启或任何接管命令
+                    self._sftp_progress(100, 0.0, 0, "上传完成（纯 SFTP，未执行远端命令）")
+                    self.log_queue.put("[+] SFTP 上传完成：%s（仅上传压缩包，"
+                                       "不执行远端解压/重启）\n" % remote_zip)
                     return {"remote": remote_dir, "zip": remote_zip,
-                            "bytes": local_size, "attempts": attempt + 1}
+                            "bytes": local_size, "attempts": attempt + 1,
+                            "remote_commands": False}
                 except Exception as exc:
                     last_err = exc
                     if attempt < 2:
@@ -1773,6 +1789,8 @@ class App(ctk.CTk):
         self.chk_export_schem.set(bool(c.get("export_schem", legacy_schem)))
         self.chk_export_nbt.set(bool(c.get("export_nbt", False)))
         self.chk_export_obj.set(bool(c.get("export_obj", False)))
+        self.chk_datapack.set(bool(c.get("datapack_on", True)))
+        self.chk_create.set(bool(c.get("create_on", True)))
         self.v_bridge.set(bool(c.get("bridge_on", True)))
         self.v_metro.set(bool(c.get("metro_on", True)))
         self.v_tree.set(bool(c.get("tree_on", True)))
@@ -1815,6 +1833,8 @@ class App(ctk.CTk):
             "export_schem": bool(self.chk_export_schem.get()),
             "export_nbt": bool(self.chk_export_nbt.get()),
             "export_obj": bool(self.chk_export_obj.get()),
+            "datapack_on": bool(self.chk_datapack.get()),
+            "create_on": bool(self.chk_create.get()),
             "bridge_on": bool(self.v_bridge.get()),
             "metro_on": bool(self.v_metro.get()),
             "tree_on": bool(self.v_tree.get()),
@@ -2204,6 +2224,8 @@ class App(ctk.CTk):
             run_verify=True,
             backup_on=bool(cfg.get("backup_on", True)),
             biome_on=bool(cfg.get("biome_on", True)),
+            datapack_on=bool(cfg.get("datapack_on", True)),
+            create_on=bool(cfg.get("create_on", True)),
         )
 
         # ---------- 额外格式导出：生成成功后，在当前任务线程里串行执行 ----------
