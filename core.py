@@ -4183,6 +4183,26 @@ def _export_attach_block_entities(by_pos, entities):
             attach(entry)
 
 
+def _export_read_world_entities(world_dir):
+    """扫描 world/region 下所有 .mca，收集 block_entities，供结构 NBT 合并。"""
+    region_dir = os.path.join(world_dir, "region")
+    entities = []
+    if not os.path.isdir(region_dir):
+        return entities
+    for name in sorted(os.listdir(region_dir)):
+        if not (name.startswith("r.") and name.endswith(".mca")):
+            continue
+        path = os.path.join(region_dir, name)
+        for _idx, (data, _ts) in read_region(path).items():
+            try:
+                chunk = dec_root(data, gunzip=False)
+            except Exception:
+                continue
+            for ent in _export_seq(chunk.get("block_entities")):
+                entities.append(ent)
+    return entities
+
+
 def _export_normalize_blocks(blocks_data):
     """把多种 blocks_data 形态统一成 {position: record}，保留可选 NBT。"""
     by_pos = {}
@@ -4231,7 +4251,8 @@ def _export_normalize_blocks(blocks_data):
     if isinstance(blocks_data, str):
         if os.path.isdir(blocks_data):
             _h, extras = _read_world_blocks(blocks_data)
-            blocks_data = {"extras": extras}
+            blocks_data = {"extras": extras,
+                           "block_entities": _export_read_world_entities(blocks_data)}
         elif os.path.isfile(blocks_data):
             lower = blocks_data.lower()
             if lower.endswith((".json", ".geojson")):
@@ -4274,7 +4295,7 @@ def _export_normalize_blocks(blocks_data):
                 if value is None:
                     continue
                 add_block(seq[0], seq[1], seq[2], value,
-                          data.get("nbt", data.get("block_entity")))
+                          data.get("nbt", data.get("block_entity", data.get("nbt_data"))))
             top_entities = _export_seq(blocks_data.get("block_entities")) or _export_seq(
                 blocks_data.get("BlockEntities")) or _export_seq(blocks_data.get("entities"))
         elif "extras" in blocks_data:
@@ -4309,7 +4330,7 @@ def _export_normalize_blocks(blocks_data):
                     if value is None:
                         continue
                     add_block(seq[0], seq[1], seq[2], value,
-                              data.get("nbt", data.get("block_entity")))
+                              data.get("nbt", data.get("block_entity", data.get("nbt_data"))))
                 elif isinstance(item, (list, tuple)):
                     if len(item) >= 4:
                         add_block(item[0], item[1], item[2], item[3],
@@ -4363,10 +4384,10 @@ def export_to_structure_nbt(blocks_data, output_path):
     导出 Java 版 1.13+ 结构方块格式（gzip 压缩的 .nbt）。
 
     blocks_data 支持：
-      - [{"x":0,"y":64,"z":0,"block":"minecraft:stone"}, ...]
-      - {(0,64,0): "minecraft:stone", ...}
-      - {(x,z): [(y0,y1,bid), ...]}（即 core 的 extras）
-      - {"extras": extras, "block_entities": [...]}
+      - [{"x":0,"y":64,"z":0,"block":"minecraft:stone"}, {"x":1,"y":64,"z":0,"block":"minecraft:glass"}]
+      - {(0,64,0): "minecraft:stone", (1,64,0): "minecraft:glass"}
+      - {(x,z): [(y0,y1,bid)]}（即 core 的 extras 段列表）
+      - {"extras": extras, "block_entities": [NBT 列表]}
       - 世界目录、已有结构 NBT root、或 .json 文件路径
     方块 entry 的 pos 会转换为相对坐标；block entity 的 NBT 会合并到对应
     blocks[].nbt，并移除其中的绝对 x/y/z，避免结构加载时坐标错位。
