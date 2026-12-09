@@ -19,6 +19,7 @@ core.py —— Minecraft Java 版（1.18+ / 1.20.4）地图生成内核。
     也就是写入 Heightmaps 时 value = 表层方块 Y + 65，读取时反过来减 65。
 """
 
+import gc
 import gzip
 import glob
 import importlib.util
@@ -49,6 +50,11 @@ try:
     import requests
 except ImportError:
     requests = None
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 
 # ============================================================================
@@ -158,6 +164,7 @@ EDGE_OCEAN = False
 # 流式与性能参数（大图默认启用；小图保持旧路径，方便兼容）
 STREAM_MAP_THRESHOLD = 384
 SPOOL_CACHE_LIMIT = 65536          # extras/ground 写盘前允许缓存的方块列数
+STREAM_MEMORY_LIMIT_MB = 2048      # 流式落盘时 RSS 超过此值就强制 gc.collect()
 SPOOL_FLUSH_CHUNKS = 64            # 每批刷盘涉及的区块数
 CHUNK_BATCH = 16                   # ProcessPoolExecutor 的 chunksize
 DATAPACK_ON = True
@@ -4374,11 +4381,22 @@ def export_to_schematic(world_dir, output_path, H=None, extras=None, margin=2):
     z0 = max(0, min(zs) - margin)
     z1 = min(MAP_W - 1, max(zs) + margin)
     y1 = MIN_SURFACE
+    y0 = None
     for segs in extras.values():
         for sg in segs:
             if sg[2] != BID_AIR and sg[1] > y1:
                 y1 = sg[1]
-    y0 = min(min(r) for r in H) - 1
+            if sg[2] != BID_AIR:
+                if y0 is None or sg[0] < y0:
+                    y0 = sg[0]
+    if y0 is None:
+        if isinstance(H, dict):
+            heights = [int(v) for row in H.values() for v in row.values()]
+            y0 = (min(heights) - 1) if heights else (MIN_SURFACE - 1)
+        else:
+            y0 = min(min(r) for r in H) - 1
+    else:
+        y0 -= 1
     if y1 < y0 + 1:
         y1 = y0 + 1
     w = x1 - x0 + 1
@@ -5954,6 +5972,46 @@ class ChunkSpool:
                     data[key] = value
             return data
 
+    def purge_chunk(self, cx, cz):
+        """
+        删除一个区块已经落盘的 pickle 与内存缓存。
+
+        流式写盘在 Region 的 .mca 生成后调用它，确保 extras/ground 不会因为
+        临时缓存文件越积越多而把磁盘或 RSS 撑爆；返回值是释放的列数。
+        """
+        cx, cz = int(cx), int(cz)
+        with self.lock:
+            file_data = self._load_chunk(cx, cz)
+            cache_keys = [key for key in self.cache if self._ck(key) == (cx, cz)]
+            released = set(file_data) | set(cache_keys)
+            for key in cache_keys:
+                self.cache.pop(key, None)
+            paths = self.files.pop((cx, cz), [])
+            for path in paths:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            self.count = max(0, int(self.count) - len(released))
+            return len(released)
+
+    def purge_region(self, rx, rz):
+        """删除一个 32x32 区块 Region 的全部列缓存，返回释放的列数。"""
+        rx, rz = int(rx), int(rz)
+        chunks = set()
+        with self.lock:
+            for cx, cz in list(self.files.keys()):
+                if (cx >> 5, cz >> 5) == (rx, rz):
+                    chunks.add((cx, cz))
+            for key in list(self.cache.keys()):
+                chunks.add(self._ck(key))
+        released = 0
+        for cx, cz in chunks:
+            if (cx >> 5, cz >> 5) != (rx, rz):
+                continue
+            released += self.purge_chunk(cx, cz)
+        return released
+
     def items(self):
         # 按区块遍历，避免一次性构造全量 dict
         width = self.width or MAP_W
@@ -6885,19 +6943,209 @@ def _chunk_entity_indices(width, H=None):
     return ent_by_chunk, entity_by_chunk
 
 
+def _stream_rss_mb():
+    """返回当前进程 RSS（MB）；psutil 缺失时回退 resource，再不行返回 0。"""
+    if psutil is not None:
+        try:
+            return psutil.Process(os.getpid()).memory_info().rss / (1024.0 * 1024.0)
+        except Exception:
+            pass
+    try:
+        import resource
+        value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # Linux 是 KB，macOS 是 bytes；按数值量级判断，避免平台误判。
+        if value > 10 ** 7:
+            return value / (1024.0 * 1024.0)
+        return value / 1024.0
+    except Exception:
+        return 0.0
+
+
+def stream_memory_check(emit=None, limit_mb=None, label=""):
+    """
+    流式落盘的内存阀值检查。
+
+    超过限制时先执行 gc.collect()，再打印明确日志；返回是否触发降载。
+    这个函数不直接清空业务数据，清理由调用它的 Region 循环负责。
+    """
+    limit = float(limit_mb if limit_mb is not None else STREAM_MEMORY_LIMIT_MB)
+    used = _stream_rss_mb()
+    if limit <= 0 or used <= limit:
+        return False
+    gc.collect()
+    after = _stream_rss_mb()
+    where = (" " + str(label)) if label else ""
+    _emit(emit, "[!] 内存达到阈值，已执行流式降载%s：RSS %.0f MB > %.0f MB，"
+                "gc 后 %.0f MB" % (where, used, limit, after))
+    return True
+
+
+class RegionNbtCache:
+    """
+    流式导出的 Region NBT 临时缓存。
+
+    每个 32x32 区块 Region 的 chunk NBT 字节流按顺序写入一个 .nbtcache 文件：
+        MAGIC(8) + count(u32) + [index(u16), timestamp(u32), length(u64), nbt...]*
+    这样写盘阶段不需要把整个世界的方块/区块留在内存；最终由
+    assemble_cached_regions() 逐个 Region 读回并合并成 .mca。
+    """
+
+    MAGIC = b"MCOSMREG1"
+
+    def __init__(self, root=None):
+        self.root = os.path.abspath(root or tempfile.mkdtemp(prefix="mc_osm_regions_"))
+        os.makedirs(self.root, exist_ok=True)
+
+    def region_path(self, rx, rz):
+        return os.path.join(self.root, "r.%d.%d.nbtcache" % (int(rx), int(rz)))
+
+    def put_region(self, rx, rz, entries):
+        """把一个 Region 的 {chunk_index: (nbt_bytes, timestamp)} 原子落盘。"""
+        if not entries:
+            return None
+        path = self.region_path(rx, rz)
+        tmp = path + ".tmp"
+        payload = []
+        for idx in sorted(entries):
+            data, ts = entries[idx]
+            if not isinstance(data, (bytes, bytearray, memoryview)):
+                raise TypeError("chunk NBT 必须是 bytes，实际是 %s" % type(data).__name__)
+            data = bytes(data)
+            payload.append((int(idx), int(ts or 0), data))
+        try:
+            with open(tmp, "wb") as fp:
+                fp.write(self.MAGIC)
+                fp.write(struct.pack(">I", len(payload)))
+                for idx, ts, data in payload:
+                    fp.write(struct.pack(">HIQ", idx, ts & 0xFFFFFFFF, len(data)))
+                    fp.write(data)
+                fp.flush()
+                os.fsync(fp.fileno())
+            os.replace(tmp, path)
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+        return path
+
+    def read_region(self, path):
+        """读回单个 Region 的 NBT 条目；只保留当前 Region，读完即可释放。"""
+        with open(path, "rb") as fp:
+            magic = fp.read(len(self.MAGIC))
+            if magic != self.MAGIC:
+                raise ValueError("不是有效的 RegionNbtCache 文件：%s" % path)
+            raw = fp.read(4)
+            if len(raw) != 4:
+                raise ValueError("RegionNbtCache 头部损坏：%s" % path)
+            count = struct.unpack(">I", raw)[0]
+            entries = {}
+            for _ in range(count):
+                head = fp.read(2 + 4 + 8)
+                if len(head) != 14:
+                    raise ValueError("RegionNbtCache 条目头部损坏：%s" % path)
+                idx, ts, length = struct.unpack(">HIQ", head)
+                if idx > 1023:
+                    raise ValueError("RegionNbtCache chunk index 越界：%d" % idx)
+                data = fp.read(length)
+                if len(data) != length:
+                    raise ValueError("RegionNbtCache 条目被截断：%s" % path)
+                entries[idx] = (data, ts)
+        return entries
+
+    @staticmethod
+    def parse_region_name(path):
+        name = os.path.basename(path)
+        if not (name.startswith("r.") and name.endswith(".nbtcache")):
+            return None
+        try:
+            rx, rz = name[2:-9].split(".")
+            return int(rx), int(rz)
+        except Exception:
+            return None
+
+    def list_regions(self):
+        out = []
+        try:
+            names = sorted(os.listdir(self.root))
+        except OSError:
+            return out
+        for name in names:
+            if not name.endswith(".nbtcache"):
+                continue
+            path = os.path.join(self.root, name)
+            parsed = self.parse_region_name(path)
+            if parsed is not None:
+                out.append((parsed[0], parsed[1], path))
+        return out
+
+    def remove_region(self, path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    def cleanup(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def assemble_cached_regions(cache, world_dir, emit=None, incremental=False,
+                            incremental_overwrite=False, backup_on=True):
+    """
+    从 RegionNbtCache 逐个读回 Region，调用 write_region 合并成 .mca。
+
+    关键点：每次只把一个 Region 的 NBT 读进内存，写完立即 del/clear；
+    incremental=True 时 write_region 会先读旧 .mca 并逐方块安全合并，
+    因此旧玩家基地不会被流式覆盖。
+    """
+    total_chunks = 0
+    total_bytes = 0
+    regions = 0
+    for rx, rz, path in cache.list_regions():
+        entries = cache.read_region(path)
+        if not entries:
+            cache.remove_region(path)
+            continue
+        region_path = os.path.join(world_dir, "region", "r.%d.%d.mca" % (rx, rz))
+        touched = set(entries.keys())
+        nbytes = write_region(region_path, entries, incremental=incremental,
+                              merge_indices=touched,
+                              incremental_overwrite=incremental_overwrite,
+                              backup=bool(backup_on))
+        total_chunks += len(entries)
+        total_bytes += nbytes
+        regions += 1
+        _emit(emit, "[+] region 落盘：r.%d.%d.mca，%d 区块，%.1f MB" % (
+            rx, rz, len(entries), nbytes / (1024.0 * 1024.0)))
+        entries.clear()
+        cache.remove_region(path)
+        del entries
+        gc.collect()
+    return total_chunks, total_bytes, regions
+
+
 def stream_write_world(world_dir, H, extras, ground, width, emit=None,
                        progress_preview=None, incremental=False,
                        incremental_overwrite=False, backup_on=True,
-                       batch_chunks=128):
+                       batch_chunks=128, cache_dir=None,
+                       memory_limit_mb=None):
     """
-    流式写盘：一次只处理一个 region（32x32 区块）的一批区块，
-    生成完立刻写 .mca，然后释放；extras/ground 由 ChunkSpool 按需从磁盘取。
-    这样 2048x2048 的内存峰值只跟“一个 region + 一批任务”有关，而不是整张地图。
+    流式写盘：一次只处理一个 region（32x32 区块）的一批区块。
+
+    cache_dir 不为空时，每个 Region 的 NBT 字节流先写入 RegionNbtCache 临时
+    文件，全部 Region 生成完后再逐个读回、调用 write_region 合并成 .mca；
+    每个 Region 处理完立即清空 entries，并调用 ChunkSpool.purge_region()
+    释放 extras/ground 的内存/磁盘分片。extras/ground 由 ChunkSpool 按需从
+    磁盘取，因此 2048x2048 的峰值只跟“一个 Region + 一批任务”有关，而不是
+    整张地图。incremental=True 时最终 write_region 会读旧 .mca 逐方块合并，
+    旧玩家基地不会被覆盖。
     """
     width = int(width)
     chunks_per_axis = (width + 15) // 16
     total_chunks = chunks_per_axis * chunks_per_axis
     ent_by_chunk, entity_by_chunk = _chunk_entity_indices(width, H)
+    cache = RegionNbtCache(cache_dir) if cache_dir else None
     written = 0
     total_bytes = 0
     regions = 0
@@ -6909,8 +7157,36 @@ def stream_write_world(world_dir, H, extras, ground, width, emit=None,
             region_path = os.path.join(world_dir, "region", "r.%d.%d.mca" % (rx, rz))
             entries = {}
             touched = set()
-            jobs = []
-            batch = []
+            job_buffer = []
+
+            def accept(result):
+                nonlocal written
+                ccx, ccz, payload = result
+                if not (0 <= ccx < chunks_per_axis and 0 <= ccz < chunks_per_axis):
+                    return
+                idx = chunk_index(ccx, ccz)
+                entries[idx] = (payload, int(time.time()))
+                touched.add(idx)
+                written += 1
+                if written == 1 or written % progress_step == 0 or written == total_chunks:
+                    _emit(emit, "[>] 流式区块 %d/%d 完成" % (written, total_chunks))
+                    if progress_preview:
+                        progress_preview(force=True)
+
+            def flush_jobs():
+                # 每一批只把当前 16~128 个 chunk 交给编码器；返回后立刻丢掉
+                # cols/extras 引用，避免一个 Region 的 1024 个任务同时留在内存。
+                nonlocal job_buffer
+                if not job_buffer:
+                    return
+                if MAX_WORKERS > 1 and len(job_buffer) > 2:
+                    build_chunks(job_buffer, MAX_WORKERS, emit, on_result=accept,
+                                 max_workers=MAX_WORKERS, chunksize=CHUNK_BATCH)
+                else:
+                    for job in job_buffer:
+                        accept(_chunk_job(job))
+                job_buffer = []
+
             for lcz in range(32):
                 cz = (rz << 5) + lcz
                 if cz >= chunks_per_axis:
@@ -6923,6 +7199,7 @@ def stream_write_world(world_dir, H, extras, ground, width, emit=None,
                     for lz in range(16):
                         for lx in range(16):
                             cols[(lx, lz)] = H[(cz << 4) + lz][(cx << 4) + lx]
+
                     ex_local = {}
                     if hasattr(extras, "chunk_items"):
                         ex_items = extras.chunk_items(cx, cz)
@@ -6936,6 +7213,7 @@ def stream_write_world(world_dir, H, extras, ground, width, emit=None,
                             ex_local[off].extend(segs)
                         else:
                             ex_local[off] = list(segs)
+
                     if hasattr(ground, "chunk_items"):
                         gr_items = ground.chunk_items(cx, cz)
                     else:
@@ -6947,47 +7225,57 @@ def stream_write_world(world_dir, H, extras, ground, width, emit=None,
                             ex_local[off] = list(segs) + ex_local[off]
                         else:
                             ex_local[off] = list(segs)
-                    jobs.append({"cx": cx, "cz": cz, "cols": cols,
-                                 "extras": ex_local,
-                                 "ents": ent_by_chunk.get((cx, cz), []),
-                                 "entities": entity_by_chunk.get((cx, cz), [])})
-                    if len(jobs) >= max(1, int(batch_chunks)):
-                        batch.append(jobs)
-                        jobs = []
-            if jobs:
-                batch.append(jobs)
 
-            for jobs_batch in batch:
-                def accept(result):
-                    nonlocal written
-                    ccx, ccz, payload = result
-                    idx = chunk_index(ccx, ccz)
-                    entries[idx] = (payload, int(time.time()))
-                    touched.add(idx)
-                    written += 1
-                    if written == 1 or written % progress_step == 0 or written == total_chunks:
-                        _emit(emit, "[>] 流式区块 %d/%d 完成" % (written, total_chunks))
-                        if progress_preview:
-                            progress_preview(force=True)
-                if MAX_WORKERS > 1 and len(jobs_batch) > 2:
-                    build_chunks(jobs_batch, MAX_WORKERS, emit, on_result=accept,
-                                 max_workers=MAX_WORKERS, chunksize=CHUNK_BATCH)
-                else:
-                    for j in jobs_batch:
-                        accept(_chunk_job(j))
-                jobs_batch[:] = []
+                    job_buffer.append({"cx": cx, "cz": cz, "cols": cols,
+                                       "extras": ex_local,
+                                       "ents": ent_by_chunk.get((cx, cz), []),
+                                       "entities": entity_by_chunk.get((cx, cz), [])})
+                    if len(job_buffer) >= max(1, int(batch_chunks)):
+                        flush_jobs()
+            flush_jobs()
+
             if not entries:
                 continue
-            nbytes = write_region(region_path, entries, incremental=incremental,
-                                  merge_indices=touched,
-                                  incremental_overwrite=incremental_overwrite,
-                                  backup=bool(backup_on))
-            total_bytes += nbytes
-            regions += 1
-            _emit(emit, "[+] region %d/%d 写入：r.%d.%d.mca，%d 区块，%.1f MB" % (
-                regions, region_total, rx, rz, len(entries), nbytes / (1024.0 * 1024.0)))
-            entries.clear()
+
+            if cache is not None:
+                # 只把当前 Region 的 NBT 字节流落盘；entries 立刻释放。
+                cached_chunks = len(entries)
+                cache.put_region(rx, rz, entries)
+                entries.clear()
+                touched.clear()
+                _emit(emit, "[>] Region NBT 缓存：r.%d.%d（%d 区块，等待最终合并）" % (
+                    rx, rz, cached_chunks))
+            else:
+                nbytes = write_region(region_path, entries, incremental=incremental,
+                                      merge_indices=touched,
+                                      incremental_overwrite=incremental_overwrite,
+                                      backup=bool(backup_on))
+                total_bytes += nbytes
+                regions += 1
+                _emit(emit, "[+] region %d/%d 写入：r.%d.%d.mca，%d 区块，%.1f MB" % (
+                    regions, region_total, rx, rz, len(entries),
+                    nbytes / (1024.0 * 1024.0)))
+                entries.clear()
+                touched.clear()
+
+            # 写盘后立刻释放 extras/ground 的 Region 分片，不保留整城字典。
+            released = 0
+            for spool in (extras, ground):
+                if hasattr(spool, "purge_region"):
+                    released += int(spool.purge_region(rx, rz) or 0)
+            if released:
+                _emit(emit, "[i] 已释放 Region r.%d.%d 的 %d 列方块缓存" % (
+                    rx, rz, released))
+            stream_memory_check(emit, memory_limit_mb, "Region r.%d.%d" % (rx, rz))
+
+    if cache is not None:
+        # 所有 Region 的 NBT 已经落盘；最后逐个读回合并成真正的 .mca。
+        written, total_bytes, regions = assemble_cached_regions(
+            cache, world_dir, emit=emit, incremental=incremental,
+            incremental_overwrite=incremental_overwrite, backup_on=backup_on)
+        cache.cleanup()
     return written, total_bytes, regions
+
 
 
 def generate_world(bbox, save_path, status_callback,
@@ -7006,7 +7294,8 @@ def generate_world(bbox, save_path, status_callback,
                    streaming=None, datapack_on=True, create_on=True,
                    landuse_detail_on=True, seam_smooth_on=True,
                    stream_batch_chunks=128, plugins_enabled=(),
-                   plugin_dir=None):
+                   plugin_dir=None, stream_cache_dir=None,
+                   stream_memory_limit_mb=STREAM_MEMORY_LIMIT_MB):
     """
     生成一个完整的 Minecraft Java 版存档。
 
@@ -7079,6 +7368,10 @@ def generate_world(bbox, save_path, status_callback,
     plugin_dir : str
         插件目录，默认是 core.py 同级的 plugins/。GUI 打包后应传 exe 同级的
         plugins/，否则 PyInstaller 单文件模式会去 _MEIPASS 临时目录找插件。
+    stream_cache_dir : str
+        流式 NBT 临时缓存目录；为空时自动 tempfile.mkdtemp()，生成结束清理。
+    stream_memory_limit_mb : int
+        流式写盘的 RSS 阈值（MB），默认 2048；超过后 gc.collect() 并打印降载日志。
 
     返回
     ----
@@ -7119,6 +7412,8 @@ def generate_world(bbox, save_path, status_callback,
     t_start = time.time()
     warnings = []
     spool_root = None
+    stream_cache_root = None
+    stream_cache_owned = False
     world_dir = os.path.abspath(str(save_path))
     level_name = str(world_name or os.path.basename(world_dir.rstrip(os.sep)) or "TestWorld")
 
@@ -7133,6 +7428,16 @@ def generate_world(bbox, save_path, status_callback,
             # 512 以上必须多 region；普通路径只写 r.0.0，强行关闭流式会区块碰撞
             if int(map_size) > 512:
                 streaming_mode = True
+            if streaming_mode:
+                if stream_cache_dir:
+                    stream_cache_root = os.path.abspath(os.path.expanduser(
+                        str(stream_cache_dir)))
+                    os.makedirs(stream_cache_root, exist_ok=True)
+                else:
+                    stream_cache_root = tempfile.mkdtemp(prefix="mc_osm_regions_")
+                    stream_cache_owned = True
+                _emit(emit, "[i] 流式 NBT 临时缓存：%s（生成结束自动清理）" % (
+                    stream_cache_root))
             globals()["DATAPACK_ON"] = bool(datapack_on)
             globals()["CREATE_ON"] = bool(create_on)
             globals()["LANDUSE_DETAIL_ON"] = bool(landuse_detail_on)
@@ -7244,6 +7549,8 @@ def generate_world(bbox, save_path, status_callback,
             else:
                 globals()["SEA_LEVEL"] = sea_now
             build_surface(H)
+            if streaming_mode:
+                stream_memory_check(emit, stream_memory_limit_mb, "after_terrain")
             plugin_manager.run_plugins("after_terrain", {
                 "bbox": (south, west, north, east), "size": size, "width": width,
                 "H": H, "extras": None, "proj": None, "roads": [],
@@ -7466,6 +7773,13 @@ def generate_world(bbox, save_path, status_callback,
                 warnings.append("插件失败：%s" % _stem)
 
             progress_preview(force=True)
+            if streaming_mode:
+                if stream_memory_check(emit, stream_memory_limit_mb, "before_write"):
+                    # 阈值触发时把 extras/ground 的缓存列也刷到磁盘，确保
+                    # gc 能真正回收 ChunkSpool.cache，而不是只回收临时对象。
+                    for _spool in (extras, ground if 'ground' in locals() else None):
+                        if hasattr(_spool, "flush"):
+                            _spool.flush()
 
             # ---------- 3. 写区块 ----------
             if streaming_mode:
@@ -7477,7 +7791,9 @@ def generate_world(bbox, save_path, status_callback,
                     incremental=incremental,
                     incremental_overwrite=incremental_overwrite,
                     backup_on=bool(backup_on),
-                    batch_chunks=int(stream_batch_chunks))
+                    batch_chunks=int(stream_batch_chunks),
+                    cache_dir=stream_cache_root,
+                    memory_limit_mb=stream_memory_limit_mb)
                 stale = 0
                 touched = set()
                 _emit(emit, "[+] 流式写盘完成：%d 个区块，%d 个 region，%d 字节" % (
@@ -7586,9 +7902,12 @@ def generate_world(bbox, save_path, status_callback,
             schem = None
             if schematic:
                 try:
-                    schem = export_to_schematic(world_dir,
-                                                os.path.join(world_dir, "export.schem"),
-                                                H, extras)
+                    # 流式模式写完后 extras 已按 Region 释放；从 .mca 回读，
+                    # 保证 .schem 仍包含完整城市，而不是空字典。
+                    schem = export_to_schematic(
+                        world_dir, os.path.join(world_dir, "export.schem"),
+                        None if streaming_mode else H,
+                        None if streaming_mode else extras)
                     _emit(emit, "[+] 投影文件：%s（%d x %d x %d，%d 种方块，%.1f KB）" % (
                         schem["path"], schem["size"][0], schem["size"][1],
                         schem["size"][2], schem["palette"], schem["bytes"] / 1024.0))
@@ -7718,6 +8037,8 @@ def generate_world(bbox, save_path, status_callback,
                 "backup_on": bool(backup_on),
                 "biome_on": bool(biome_on),
                 "streaming": bool(streaming_mode),
+                "stream_cache": bool(stream_cache_root),
+                "stream_memory_limit_mb": int(stream_memory_limit_mb),
                 "datapack": datapack_info,
                 "datapack_root": datapack_info["root"] if datapack_info else None,
                 "create_on": bool(create_on),
@@ -7731,6 +8052,8 @@ def generate_world(bbox, save_path, status_callback,
             _restore(snap)
             if spool_root:
                 shutil.rmtree(spool_root, ignore_errors=True)
+            if stream_cache_owned and stream_cache_root:
+                shutil.rmtree(stream_cache_root, ignore_errors=True)
 
 
 __all__ = ["generate_world", "verify_world", "export_zip", "read_dem",
@@ -7746,4 +8069,6 @@ __all__ = ["generate_world", "verify_world", "export_zip", "read_dem",
            "export_to_sponge_schem", "export_to_schematic", "export_datapack",
            "stream_write_world", "smooth_fit_seams", "apply_landuse_details",
            "ChunkSpool", "SurfGrid", "ZoneGrid", "region_file", "region_files",
-           "PluginManager", "PluginAPI", "PLUGIN_API_VERSION", "PLUGIN_STAGES", "BID_SLIME"]
+           "RegionNbtCache", "assemble_cached_regions", "stream_memory_check",
+           "STREAM_MEMORY_LIMIT_MB", "PluginManager", "PluginAPI",
+           "PLUGIN_API_VERSION", "PLUGIN_STAGES", "BID_SLIME"]
