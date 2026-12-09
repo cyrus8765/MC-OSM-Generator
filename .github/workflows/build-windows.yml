@@ -35,7 +35,13 @@ jobs:
 
       - name: Validate Python sources
         shell: pwsh
-        run: python -m py_compile core.py gui.py cli.py
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python -m compileall -q core.py gui.py cli.py plugins
+          if ($LASTEXITCODE -ne 0) {
+            throw "Python compile validation failed"
+          }
 
       - name: Build GUI executable
         shell: pwsh
