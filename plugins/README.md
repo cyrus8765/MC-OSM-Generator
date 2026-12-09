@@ -48,6 +48,46 @@ class MyPlugin:
 PLUGIN = MyPlugin()
 ```
 
+## 插件参数（v2.1.3）
+
+插件可以声明 `PLUGIN_CONFIG`，桌面版会在插件市场卡片上显示 `⚙️ 设置`，并按 schema
+动态生成表单。参数保存到本目录的 `config.json`（`schema_version: 1`），下次生成时
+通过 `plugin_settings` 注入 `PluginAPI.settings`。
+
+```python
+PLUGIN_CONFIG = [
+    {
+        "key": "block", "label": "方块类型", "type": "choice",
+        "default": "minecraft:sea_lantern",
+        "choices": [
+            {"value": "minecraft:sea_lantern", "label": "海晶灯"},
+            {"value": "minecraft:glowstone", "label": "萤石"},
+        ],
+        "help": "跑酷路线使用的主方块。",
+    },
+    {
+        "key": "step", "label": "间隔距离", "type": "int",
+        "default": 3, "min": 1, "max": 12, "step": 1,
+        "help": "每隔多少格放一块。",
+    },
+    {
+        "key": "enabled_glow", "label": "夜间发光", "type": "bool",
+        "default": True,
+    },
+]
+
+def run(api):
+    block = api.setting("block", "minecraft:sea_lantern")
+    step = int(api.setting("step", 3))
+    if api.setting("enabled_glow", True):
+        api.log("参数：%s / %d" % (block, step))
+```
+
+支持的 `type`：`choice`、`int`、`float`、`bool`、`str`、`text`。`choice` 用
+`choices: [{value, label}]`；数值类型支持 `min` / `max` / `step`；所有类型都可写
+`help` 和 `placeholder`。`PluginManager.update_settings()` 会做类型转换和范围校验，
+非法值不会写入配置文件。
+
 ## API 上下文（节选）
 
 - `api.bbox` / `api.size` / `api.width` / `api.seed`
@@ -72,6 +112,7 @@ api.add_column(x, z, y0, y1, block, replace=False)
 api.add_chest(x, y, z, items=None, loot_table="minecraft:chests/simple_dungeon")
 api.add_beacon(x, y, z)
 api.log("消息", level="info")  # level: info / warn / error
+api.setting("key", default)   # 读取插件参数（v2.1.3）
 ```
 
 `api.add_block` 同时支持普通 dict 和流式 `ChunkSpool`，插件不需要判断当前是哪一种
