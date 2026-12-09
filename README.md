@@ -29,7 +29,7 @@
 
 路网、河流、桥梁、建筑、地铁、树木、生物群系，全部按真实 OSM 数据与真实高程生成；不依赖 WorldEdit，不依赖服务端插件，不依赖任何游戏内模组。
 
-> **English at a Glance** — MC-OSM-Generator turns any WGS84 bounding box into a playable Java Edition world. It fetches OSM vectors and DEM elevation, rasterizes them into a voxel grid, and writes NBT/`.mca` regions directly from pure Python. Five entry points: a zero-build web inspector, a Streamlit app, a CustomTkinter desktop client with a batch queue, a CLI, and a FastAPI service.
+> **English at a Glance** — MC-OSM-Generator turns any WGS84 bounding box into a playable Java Edition world. It fetches OSM vectors and DEM elevation, rasterizes them into a voxel grid, and writes NBT/`.mca` regions directly from pure Python. Six entry points: a Windows GUI/CLI executable bundle, a zero-build web inspector, a Streamlit app, a CustomTkinter desktop client with a batch queue, a CLI, and a FastAPI service.
 
 ---
 
@@ -471,6 +471,7 @@ MC-OSM-Generator is a pure-Python, zero-plugin pipeline that compiles a real-wor
 
 | Entry | Command | Best for |
 | --- | --- | --- |
+| Windows EXE | Download `MC-OSM-Generator-v2.1.3-windows.zip` from [Releases](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest), unzip, run `MC-OSM-Generator.exe` (or `MC-OSM-CLI.exe`) | End users who do not want a Python environment |
 | Data Console | open `demo/app.html` | Selecting a bbox, inspecting area/chunks/MC bounds, exporting flat Blocks JSON or a CLI command |
 | Streamlit | `streamlit run app.py` | A quick visual demo with map selection, live logs and downloads |
 | Desktop | `python gui.py` | Daily production with a FIFO batch queue, config persistence and crash logs |
