@@ -28,6 +28,8 @@ htmlcov/
 *.json
 !package.json
 !tsconfig.json
+!plugins.json
+!plugins/config.json
 # 高程图 / 预览图 / 截图
 *.png
 *.jpg
