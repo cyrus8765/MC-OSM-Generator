@@ -33,6 +33,10 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install "pyinstaller>=6.0"
 
+      - name: Validate Python sources
+        shell: pwsh
+        run: python -m py_compile core.py gui.py cli.py
+
       - name: Build GUI executable
         shell: pwsh
         run: |
@@ -51,6 +55,8 @@ jobs:
 
       - name: Smoke test CLI
         shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
         run: |
           .\dist\MC-OSM-CLI.exe --help
           if ($LASTEXITCODE -ne 0) {
