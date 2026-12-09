@@ -64,7 +64,7 @@
 
 ### v1.8 · 流式大图 / Create 工厂 / DataPack
 
-- **流式落盘防 OOM**：`map_size >= 384` 自动启用 `ChunkSpool` + 单 region 流式写盘；2048×2048 按 32×32 区块写出 `r.x.z.mca`，不再把所有建筑列和区块 NBT 同时塞进内存。
+- **流式落盘防 OOM**：`map_size >= 384` 自动启用 `ChunkSpool` + 单 Region 流式写盘；每个 32×32 区块 Region 的 NBT 先写入 `tempfile.mkdtemp()` 临时缓存，全部 Region 完成后逐个合并成 `r.x.z.mca`，随后立即 `purge_region()` 释放 extras/ground 分片；RSS 超过默认 2048 MB 会 `gc.collect()` 并打印降载日志。
 - **多进程 chunksize=16**：`build_chunks()` 改用 `ProcessPoolExecutor.map(..., chunksize=16)`，减少主/子进程 pickle 与管道通信开销。
 - **Docker 无头模式**：`Dockerfile` + `headless_server.py`，只需 `-e BBOX="south,west,north,east"`、`-e MAP_SIZE=2048` 和 `-v output:/data`，容器后台静默生成，不启动 GUI。
 - **车道级路网**：解析 OSM `lanes` / `oneway` / `sidewalk`；双车道及以上铺两条黄色实线，真实路口生成斑马线，主干道两侧强制生成高 1 格的平滑石人行道。
@@ -146,7 +146,7 @@ Data Console（iPhone 尺寸实机截图，Inspector + 比例尺 + 导出）：
 
 | 文件 | 职责 |
 | --- | --- |
-| `core.py` | 7,600+ 行内核：投影、栅格化、建筑 / 道路 / 水系 / 桥 / 地铁 / 植被、NBT / MCA 写入、增量差异合并、本地 OSM / GeoJSON、多进程编码、红石交通、POI、palette、插件钩子、自检、灰度预览、`.schem` / `.nbt` / `.obj` 导出、流式 region 写盘、DataPack、Create 工厂 |
+| `core.py` | 8,000+ 行内核：投影、栅格化、建筑 / 道路 / 水系 / 桥 / 地铁 / 植被、NBT / MCA 写入、增量差异合并、本地 OSM / GeoJSON、多进程编码、红石交通、POI、palette、插件钩子、自检、灰度预览、`.schem` / `.nbt` / `.obj` 导出、Region NBT 临时缓存与流式合并、DataPack、Create 工厂 |
 | `gui.py` | CustomTkinter 桌面客户端：批量队列、线程 + `queue.Queue`、增量 / GeoJSON / PBF / 并发进程高级设置、动态预览、SFTP 直传、时光机回滚、配置持久化、崩溃兜底 |
 | `app.py` | Streamlit 前端：地图框选、参数面板、进度、下载 |
 | `demo/app.html` | 单文件 Data Console：Leaflet、Inspector、比例尺、Blocks JSON、CLI 指令 |
