@@ -6817,14 +6817,17 @@ def _plugin_buildings(items, proj, H):
             pts = []
         if not pts:
             continue
-        xs = [int(x) for x, _z in pts]
-        zs = [int(z) for _x, z in pts]
-        xs = [x for x in xs if 0 <= x < MAP_W]
-        zs = [z for z in zs if 0 <= z < MAP_W]
-        if not xs or not zs:
+        try:
+            roof_cells = {(int(x), int(z)) for x, z in polygon_fill(pts)}
+        except Exception:
+            roof_cells = {(int(x), int(z)) for x, z in pts}
+        roof_cells = {(x, z) for x, z in roof_cells
+                      if 0 <= x < MAP_W and 0 <= z < MAP_W}
+        if not roof_cells:
             continue
-        base = max(int(H[z][x]) for z in set(zs) for x in set(xs)
-                   if 0 <= x < MAP_W and 0 <= z < MAP_W)
+        xs = [x for x, _z in roof_cells]
+        zs = [z for _x, z in roof_cells]
+        base = max(int(H[z][x]) for x, z in roof_cells)
         out.append({
             "index": idx,
             "name": str(b.get("name") or ""),
@@ -7624,6 +7627,21 @@ def generate_world(bbox, save_path, status_callback,
             with open(os.path.join(world_dir, "level.dat"), "wb") as f:
                 f.write(gzip.compress(enc_root(*level_dat(sx, sy, sz)), 6))
             _emit(emit, "[+] 出生点 (%d, %d, %d)" % (sx, sy, sz))
+
+            # ---------- 4.5 插件生命周期：区域文件写完之后 ----------
+            plugin_api = plugin_manager.run_plugins("after_write", {
+                "bbox": (south, west, north, east), "size": size, "width": width,
+                "H": H, "extras": extras, "proj": proj, "roads": plugin_roads,
+                "road_cells": set(road_keys) if "road_keys" in locals() else set(),
+                "buildings": plugin_buildings, "block_entities": BLOCK_ENTITIES,
+                "world_dir": world_dir, "seed": SEED,
+                "meta": {"world_name": level_name, "written_chunks": written,
+                         "region_bytes": nbytes},
+            })
+            extras = plugin_api.extras if plugin_api.extras is not None else extras
+            plugin_results.extend(plugin_manager.last_ran)
+            if plugin_manager.last_ran:
+                _emit(emit, "[+] after_write 插件：%s" % ", ".join(plugin_manager.last_ran))
 
             # ---------- 5. 打包 ----------
             zip_info = None
