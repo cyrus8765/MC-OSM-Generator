@@ -329,7 +329,7 @@ result = core.generate_world(
     tree_on=True,
     bridge_on=True,       # 真实参数，不是全局常量
     metro_on=True,        # 关闭后跳过 subway 解析
-    schematic=True,
+    schematic=False,      # 改用下方 export_to_* 按需导出
     workers=4,
 )
 
