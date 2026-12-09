@@ -133,8 +133,40 @@ body[data-base="hot"] #mapShade,body[data-base="sat"] #mapShade{display:none}
 .panel{display:none}
 .panel.on{display:block}
 /* 搜索 */
-.searchbar{display:flex;gap:7px;margin-bottom:10px}
+.searchWrap{position:relative;margin-bottom:10px}
+.searchbar{display:flex;gap:7px;margin-bottom:0}
 .searchbar input{flex:1;min-width:0}
+/* 仿高德 / 高德式暗色联想下拉 */
+.searchDrop{
+  position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:80;
+  display:none;max-height:340px;overflow-y:auto;overscroll-behavior:contain;
+  border-radius:12px;border:1px solid rgba(122,178,190,.30);
+  background:rgba(8,13,18,.98);
+  box-shadow:0 18px 46px rgba(0,0,0,.72), inset 0 0 0 1px rgba(255,255,255,.025);
+  backdrop-filter:blur(22px) saturate(125%);
+  -webkit-backdrop-filter:blur(22px) saturate(125%);
+}
+.searchDrop.on{display:block}
+.searchItem{
+  width:100%;display:flex;align-items:flex-start;gap:10px;text-align:left;
+  padding:10px 11px;border:0;border-bottom:1px solid rgba(122,158,168,.10);
+  background:transparent;color:var(--txt);cursor:pointer;transition:background .16s;
+}
+.searchItem:last-child{border-bottom:0}
+.searchItem:hover,.searchItem:focus{background:rgba(31,48,57,.78);outline:none}
+.searchItem .ico{
+  flex:0 0 30px;width:30px;height:30px;border-radius:9px;display:grid;place-items:center;
+  background:rgba(27,43,51,.9);border:1px solid rgba(122,178,190,.22);font-size:15px;
+}
+.searchItem .txt{min-width:0;flex:1}
+.searchItem .nm{display:block;font-size:12.5px;font-weight:700;color:#e0f0f2;line-height:1.35;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.searchItem .meta{display:block;font-size:10px;color:#7f969d;line-height:1.5;margin-top:2px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.searchItem .dist{flex:0 0 auto;font-size:9.5px;color:#67cbd8;border:1px solid rgba(34,230,255,.20);
+  border-radius:99px;padding:3px 6px;margin-top:2px;white-space:nowrap}
+.searchState{padding:13px 12px;color:#7f969d;font-size:11px;line-height:1.5}
+.searchState b{color:#cbe4e7}
 input[type=text],input[type=number],input[type=url],select{
   width:100%;padding:10px 11px;border-radius:9px;color:var(--txt);
   background:rgba(6,10,14,.74);border:1px solid rgba(122,158,168,.20);
@@ -311,9 +343,13 @@ input::placeholder{color:#5f6d73}
     <section class="panel on" data-panel="map">
       <h2>DATA INSPECTOR<span id="placeTag">鞍山 · 默认选区</span></h2>
 
-      <div class="searchbar">
-        <input id="q" type="text" placeholder="搜索地名 / 地址，如 鞍山 上海外滩 Zurich" autocomplete="off">
-        <button class="btn" id="searchGo">搜索</button>
+      <div class="searchWrap">
+        <div class="searchbar">
+          <input id="q" type="text" placeholder="搜索地名 / 地址，如 鞍山 上海外滩 Zurich" autocomplete="off"
+                 role="combobox" aria-autocomplete="list" aria-controls="searchDrop" aria-expanded="false">
+          <button class="btn" id="searchGo">搜索</button>
+        </div>
+        <div id="searchDrop" class="searchDrop" role="listbox" aria-live="polite"></div>
       </div>
 
       <div class="metrics">
@@ -764,53 +800,214 @@ $('#copyBBox').addEventListener('click', async () => {
   }
 });
 
-/* 地名搜索：Photon + 本地兜底 */
+/* =========================================================
+   仿高德智能搜索：500ms 防抖 + 暗色联想 + flyTo + 200m 选区
+   ========================================================= */
 const PRESETS = [
-  {name:'鞍山', lat:41.1075, lon:122.9917},
-  {name:'上海外滩', lat:31.2397, lon:121.4900},
-  {name:'北京天安门', lat:39.9087, lon:116.3975},
-  {name:'东京', lat:35.6812, lon:139.7671},
-  {name:'苏黎世', lat:47.3769, lon:8.5417}
+  {name:'鞍山', lat:41.1075, lon:122.9917, icon:'🏙️', address:'辽宁省鞍山市 · 城市中心'},
+  {name:'鞍山站', lat:41.1170, lon:122.9940, icon:'🚆', address:'辽宁省鞍山市铁东区 · 火车站'},
+  {name:'辽宁科技大学', lat:41.1054, lon:123.0072, icon:'🎓', address:'辽宁省鞍山市立山区 · 学校'},
+  {name:'上海外滩', lat:31.2397, lon:121.4900, icon:'🏙️', address:'上海市黄浦区 · 外滩'},
+  {name:'北京天安门', lat:39.9087, lon:116.3975, icon:'🏛️', address:'北京市东城区 · 天安门广场'},
+  {name:'东京', lat:35.6812, lon:139.7671, icon:'🚆', address:'日本东京都千代田区 · 东京站'},
+  {name:'苏黎世', lat:47.3769, lon:8.5417, icon:'🏙️', address:'瑞士苏黎世州 · 老城'}
 ];
-function bboxAround(lat, lon, dLat, dLon){
+const SEARCH_DELAY = 500;
+let searchTimer = 0;
+let searchAbort = null;
+let searchSeq = 0;
+
+function bboxAroundMeters(lat, lon, meters = 200){
+  const half = Math.max(1, Number(meters) || 200) / 2;
+  const dLat = half / 110540;
+  const dLon = half / (111320 * Math.max(0.05, Math.cos(lat * Math.PI / 180)));
   return {s:lat - dLat, n:lat + dLat, w:lon - dLon, e:lon + dLon};
 }
-function searchLocal(q){
-  return PRESETS.find(p => q.includes(p.name) || p.name.includes(q));
-}
-async function doSearch(){
-  const q = $('#q').value.trim();
-  if (!q){ toast('先输入地名'); return; }
-  $('#searchGo').disabled = true;
-  try{
-    let hit = searchLocal(q);
-    let name = hit ? hit.name : q;
-    let box = hit ? bboxAround(hit.lat, hit.lon, 0.00075, 0.00105) : null;
 
-    if (!box){
-      const url = 'https://photon.komoot.io/api/?limit=1&q=' + encodeURIComponent(q);
-      const r = await fetch(url, {headers:{'Accept':'application/json'}});
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      const f = j.features && j.features[0];
-      if (!f) throw new Error('没有结果');
-      const [lon, lat] = f.geometry.coordinates;
-      name = (f.properties && (f.properties.name || f.properties.city)) || q;
-      const ex = f.properties && f.properties.extent;
-      box = ex && ex.length === 4
-        ? {s:ex[1], n:ex[3], w:ex[0], e:ex[2]}
-        : bboxAround(lat, lon, 0.00075, 0.00105);
-    }
-    applyBBox(box, {fit:true, place:name});
-    toast('已定位：' + name);
-  }catch(err){
-    toast('在线搜索不可用：' + (err.message || err) + '。可直接在地图上框选。');
-  }finally{
-    $('#searchGo').disabled = false;
+function escHtml(value){
+  return String(value == null ? '' : value).replace(/[&<>"']/g, ch => (
+    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]
+  ));
+}
+
+function placeIcon(props = {}){
+  const hay = [props.osm_key, props.osm_value, props.type, props.class]
+    .filter(Boolean).join(' ').toLowerCase();
+  if (/(station|railway|subway|train|halt|bus|airport)/.test(hay)) return '🚆';
+  if (/(school|university|college|kindergarten)/.test(hay)) return '🎓';
+  if (/(city|town|village|administrative)/.test(hay)) return '🏙️';
+  if (/(park|garden|forest|wood)/.test(hay)) return '🌳';
+  if (/(hospital|clinic|pharmacy)/.test(hay)) return '🏥';
+  if (/(museum|attraction|monument|tourism)/.test(hay)) return '🏛️';
+  return '📍';
+}
+
+function placeAddress(props = {}){
+  const parts = [];
+  const street = props.street || '';
+  const num = props.housenumber || '';
+  if (street) parts.push((street + (num ? ' ' + num : '')).trim());
+  ['district','city','state','country'].forEach(k => {
+    const v = props[k];
+    if (v && !parts.includes(String(v))) parts.push(String(v));
+  });
+  if (!parts.length) parts.push(props.osm_value || props.type || 'OSM 地点');
+  return parts.slice(0, 4).join(' · ');
+}
+
+function haversineMeters(lat1, lon1, lat2, lon2){
+  const R = 6371000, rad = Math.PI / 180;
+  const p1 = lat1 * rad, p2 = lat2 * rad;
+  const dp = (lat2 - lat1) * rad, dl = (lon2 - lon1) * rad;
+  const a = Math.sin(dp/2)**2 + Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+function fmtDistance(meters){
+  if (!Number.isFinite(meters)) return '--';
+  if (meters < 1000) return Math.round(meters) + ' m';
+  return (meters / 1000).toFixed(1) + ' km';
+}
+
+function localHits(q){
+  const low = String(q || '').trim().toLowerCase();
+  if (!low) return [];
+  return PRESETS.filter(p => {
+    const hay = (p.name + ' ' + p.address).toLowerCase();
+    return hay.includes(low) || low.includes(p.name.toLowerCase());
+  }).map(p => ({...p}));
+}
+
+function hideSearchDrop(){
+  const drop = $('#searchDrop');
+  if (!drop) return;
+  drop.classList.remove('on');
+  drop.innerHTML = '';
+  $('#q').setAttribute('aria-expanded', 'false');
+}
+
+function renderSearchDrop(items = [], loading = false, message = ''){
+  const drop = $('#searchDrop');
+  if (!drop) return;
+  if (loading){
+    drop.innerHTML = '<div class="searchState">正在联想地点…</div>';
+    drop.classList.add('on');
+    $('#q').setAttribute('aria-expanded', 'true');
+    return;
+  }
+  if (!items.length){
+    drop.innerHTML = '<div class="searchState">' + escHtml(message || '没有找到地点，试试更具体的名称') + '</div>';
+    drop.classList.add('on');
+    $('#q').setAttribute('aria-expanded', 'true');
+    return;
+  }
+  let center = null;
+  if (mapView && mapView.getCenter) center = mapView.getCenter();
+  if (!center){
+    const b = Store.state.bbox;
+    center = {lat:(b.s + b.n)/2, lng:(b.w + b.e)/2};
+  }
+  drop.innerHTML = items.slice(0, 6).map((item, idx) => {
+    const dist = fmtDistance(haversineMeters(center.lat, center.lng, item.lat, item.lon));
+    return '<button type="button" class="searchItem" data-idx="' + idx + '" role="option">' +
+      '<span class="ico">' + escHtml(item.icon || '📍') + '</span>' +
+      '<span class="txt"><span class="nm">' + escHtml(item.name) + '</span>' +
+      '<span class="meta">' + escHtml(item.address || 'OSM 地点') + '</span></span>' +
+      '<span class="dist">' + escHtml(dist) + '</span></button>';
+  }).join('');
+  drop.classList.add('on');
+  $('#q').setAttribute('aria-expanded', 'true');
+  Array.from(drop.querySelectorAll('.searchItem')).forEach(btn => {
+    btn.addEventListener('click', () => {
+      const item = items[Number(btn.dataset.idx)];
+      if (item) applyPlace(item);
+    });
+  });
+}
+
+function applyPlace(hit){
+  if (!hit || !Number.isFinite(Number(hit.lat)) || !Number.isFinite(Number(hit.lon))) return;
+  const lat = Number(hit.lat), lon = Number(hit.lon);
+  const box = bboxAroundMeters(lat, lon, 200);
+  $('#q').value = hit.name || '所选地点';
+  hideSearchDrop();
+  if (mapView){
+    mapView.flyTo([lat, lon], 16, {duration:1.05});
+    window.setTimeout(() => {
+      applyBBox(box, {fit:false, place:(hit.name || '所选地点') + ' · 200m'});
+      toast('已飞往 ' + (hit.name || '地点') + '，已生成 200m 选择框');
+    }, 680);
+  } else {
+    applyBBox(box, {fit:true, place:(hit.name || '所选地点') + ' · 200m'});
   }
 }
-$('#searchGo').addEventListener('click', doSearch);
-$('#q').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+
+async function fetchPlaces(q, signal){
+  const url = 'https://photon.komoot.io/api/?limit=6&lang=zh&q=' + encodeURIComponent(q);
+  const resp = await fetch(url, {signal, headers:{'Accept':'application/json'}});
+  if (!resp.ok) throw new Error('HTTP ' + resp.status);
+  const data = await resp.json();
+  return (data.features || []).map(f => {
+    const geom = f.geometry || {};
+    const c = geom.coordinates || [];
+    if (c.length < 2) return null;
+    const props = f.properties || {};
+    const name = props.name || props.street || props.city || q;
+    return {name:String(name), lat:Number(c[1]), lon:Number(c[0]),
+            address:placeAddress(props), icon:placeIcon(props)};
+  }).filter(h => h && Number.isFinite(h.lat) && Number.isFinite(h.lon));
+}
+
+async function doSearch(q){
+  q = String(q == null ? $('#q').value : q).trim();
+  if (!q){ hideSearchDrop(); return; }
+  const seq = ++searchSeq;
+  if (searchAbort){ try{ searchAbort.abort(); }catch(_e){} }
+  searchAbort = new AbortController();
+  const local = localHits(q);
+  renderSearchDrop(local, false, local.length ? '' : '正在搜索…');
+  const go = $('#searchGo');
+  if (go) go.disabled = true;
+  try{
+    const hits = await fetchPlaces(q, searchAbort.signal);
+    if (seq !== searchSeq) return;
+    const merged = hits.length ? hits : local;
+    renderSearchDrop(merged, false, merged.length ? '' : '没有找到地点，试试更具体的名称');
+    if (!hits.length && local.length) toast('在线结果为空，已显示本地预设');
+  }catch(err){
+    if (err && err.name === 'AbortError') return;
+    if (seq !== searchSeq) return;
+    if (local.length){
+      renderSearchDrop(local, false, '');
+      toast('在线搜索不可用，已使用本地预设');
+    } else {
+      renderSearchDrop([], false, '在线搜索不可用：' + (err.message || err));
+    }
+  }finally{
+    if (seq === searchSeq && go) go.disabled = false;
+  }
+}
+
+function scheduleSearch(){
+  window.clearTimeout(searchTimer);
+  const q = $('#q').value.trim();
+  if (!q){ hideSearchDrop(); return; }
+  searchTimer = window.setTimeout(() => doSearch(q), SEARCH_DELAY);
+}
+
+$('#searchGo').addEventListener('click', () => doSearch());
+$('#q').addEventListener('input', scheduleSearch);
+$('#q').addEventListener('keydown', e => {
+  if (e.key === 'Enter'){ e.preventDefault(); window.clearTimeout(searchTimer); doSearch(); }
+  else if (e.key === 'Escape'){ hideSearchDrop(); }
+  else if (e.key === 'ArrowDown'){
+    const first = $('#searchDrop .searchItem');
+    if (first){ e.preventDefault(); first.focus(); }
+  }
+});
+document.addEventListener('click', e => {
+  if (!e.target.closest || !e.target.closest('.searchWrap')) hideSearchDrop();
+});
 
 /* 定位 */
 $('#locFab').addEventListener('click', () => {
