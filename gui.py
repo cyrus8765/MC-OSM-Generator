@@ -29,6 +29,7 @@ import queue
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import zipfile
 import threading
@@ -68,7 +69,14 @@ import core
 
 # ---------------------------------------------------------------- 常量
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
+# PyInstaller 单文件模式下 __file__ 位于临时解压目录 _MEIPASS，
+# 配置和插件目录必须放回 exe 所在目录，避免退出后配置丢失。
+if getattr(sys, "frozen", False):
+    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    BUNDLE_DIR = getattr(sys, "_MEIPASS", APP_DIR)
+else:
+    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+    BUNDLE_DIR = APP_DIR
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 QUEUE_PATH = os.path.join(APP_DIR, "task_queue.json")
 CRASH_LOG = os.path.join(APP_DIR, "crash_log.txt")
@@ -2672,6 +2680,12 @@ def main():
     import multiprocessing
     multiprocessing.freeze_support()
     app = App()
+    try:
+        icon_path = os.path.join(BUNDLE_DIR, "assets", "mc_osm.ico")
+        if os.path.exists(icon_path):
+            app.iconbitmap(icon_path)
+    except Exception:
+        pass
     app.mainloop()
 
 
