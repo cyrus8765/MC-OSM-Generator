@@ -6469,12 +6469,32 @@ def load_plugins(plugin_dir=None, emit=None):
 
 
 # ============================================================================
-# 插件生命周期 / 插件市场运行时（v2.1.0）
+# 插件生命周期 / 插件市场运行时（v2.1.3）
 # ============================================================================
 PLUGIN_API_VERSION = "1.0"
 PLUGIN_STAGES = ("before_terrain", "after_terrain", "after_buildings",
                  "before_write", "after_write")
 PLUGIN_SKIP_FILES = frozenset(("__init__.py", "plugin_template.py"))
+PLUGIN_CONFIG_VERSION = 1
+
+
+class GenerationCancelled(Exception):
+    """用户主动跳过当前生成任务时抛出的协作式中断信号。"""
+
+
+def _check_cancel(cancel_callback=None, emit=None, where=""):
+    """在安全节点检查取消标志；True 时抛出 GenerationCancelled。"""
+    if cancel_callback is None:
+        return False
+    try:
+        cancelled = bool(cancel_callback())
+    except Exception:
+        return False
+    if cancelled:
+        if emit:
+            _emit(emit, "[!] 收到跳过请求，正在安全中断当前任务%s" % (
+                ("（%s）" % where) if where else ""))
+        raise GenerationCancelled("用户跳过当前任务")
 
 
 class PluginAPI:
@@ -6507,8 +6527,14 @@ class PluginAPI:
         self.seed = ctx.get("seed")
         self.emit = emit or ctx.get("emit")
         self.meta = dict(ctx.get("meta") or {})
+        self.plugin_id = str(ctx.get("plugin_id") or "")
+        self.settings = dict(ctx.get("settings") or {})
         self._rng = random.Random(
             int(self.seed if self.seed is not None else SEED) ^ 0x5A17)
+
+    def setting(self, key, default=None):
+        """安全读取当前插件的参数值。"""
+        return self.settings.get(str(key), default)
 
     def log(self, message, level="info"):
         """插件日志：error 用 [x] 让 GUI 显示红色，warn 用 [!]，其余用 [i]。"""
@@ -6630,7 +6656,7 @@ class PluginManager:
     - enabled_plugins 由 config.json 提供；None 表示全部启用，[] 表示全部关闭。
     """
 
-    def __init__(self, plugin_dir=None, enabled=None, emit=None):
+    def __init__(self, plugin_dir=None, enabled=None, emit=None, settings=None):
         self.plugin_dir = os.path.abspath(os.path.expanduser(
             plugin_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")))
         self.emit = emit
@@ -6641,11 +6667,287 @@ class PluginManager:
         self.file_state = {}
         self.last_ran = []
         self.lock = threading.RLock()
+        self.config_path = os.path.join(self.plugin_dir, "config.json")
+        self.config = self._read_config()
+        self.runtime_settings = {}
+        if isinstance(settings, dict):
+            for key, value in settings.items():
+                if isinstance(value, dict):
+                    self.runtime_settings[str(key)] = dict(value)
         try:
             os.makedirs(self.plugin_dir, exist_ok=True)
         except OSError:
             pass
         self.scan(force=True)
+        self._sync_config(save=True)
+
+    def _read_config(self):
+        """读取 plugins/config.json；兼容旧版扁平 {stem: {key: value}}。"""
+        raw = None
+        try:
+            if os.path.isfile(self.config_path):
+                with open(self.config_path, "r", encoding="utf-8") as fp:
+                    raw = json.load(fp)
+        except Exception:
+            raw = None
+        if not isinstance(raw, dict):
+            return {"schema_version": PLUGIN_CONFIG_VERSION, "plugins": {}}
+        plugins = raw.get("plugins")
+        if not isinstance(plugins, dict):
+            # 旧格式：顶层直接是插件名 -> 参数值
+            plugins = {}
+            for key, value in raw.items():
+                if key in ("schema_version", "version", "updated"):
+                    continue
+                if isinstance(value, dict):
+                    plugins[key] = {"values": dict(value)}
+        clean = {}
+        for stem, entry in plugins.items():
+            if not isinstance(entry, dict):
+                continue
+            if isinstance(entry.get("values"), dict):
+                values = dict(entry["values"])
+            else:
+                values = dict(entry)
+                values.pop("schema", None)
+            clean[str(stem)] = {
+                "schema": entry.get("schema") if isinstance(entry.get("schema"), list) else [],
+                "values": values,
+            }
+        return {"schema_version": PLUGIN_CONFIG_VERSION, "plugins": clean}
+
+    def _save_config(self, config=None):
+        """原子写入 plugins/config.json，失败只记日志不打断生成。"""
+        data = config if isinstance(config, dict) else self.config
+        try:
+            os.makedirs(self.plugin_dir, exist_ok=True)
+            tmp = self.config_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fp:
+                json.dump(data, fp, ensure_ascii=False, indent=2)
+                fp.write("\n")
+            os.replace(tmp, self.config_path)
+            return True
+        except Exception as exc:
+            self._log("插件参数写入失败：%s" % exc, "error")
+            return False
+
+    @staticmethod
+    def _normalize_schema(raw):
+        """把插件模块里的 PLUGIN_CONFIG 统一成 GUI 可渲染的字段列表。"""
+        if isinstance(raw, dict):
+            items = []
+            for key, value in raw.items():
+                spec = dict(value) if isinstance(value, dict) else {"default": value}
+                spec.setdefault("key", key)
+                items.append(spec)
+        elif isinstance(raw, (list, tuple)):
+            items = [dict(item) for item in raw if isinstance(item, dict)]
+        else:
+            return []
+        out = []
+        for spec in items:
+            key = str(spec.get("key") or spec.get("name") or "").strip()
+            if not key:
+                continue
+            label = str(spec.get("label") or spec.get("title") or key)
+            kind = str(spec.get("type") or spec.get("kind") or "").strip().lower()
+            default = spec.get("default", "")
+            if kind in ("bool", "boolean", "switch"):
+                kind = "bool"
+                default = bool(default)
+            elif kind in ("int", "integer"):
+                kind = "int"
+                try:
+                    default = int(default if default not in (None, "") else 0)
+                except (TypeError, ValueError):
+                    default = 0
+            elif kind in ("float", "number", "double"):
+                kind = "float"
+                try:
+                    default = float(default if default not in (None, "") else 0)
+                except (TypeError, ValueError):
+                    default = 0.0
+            elif kind in ("choice", "select", "enum", "option"):
+                kind = "choice"
+            elif kind in ("text", "multiline", "textarea"):
+                kind = "text"
+                default = "" if default is None else str(default)
+            elif kind in ("str", "string", ""):
+                kind = "str" if isinstance(default, str) else (
+                    "float" if isinstance(default, float) else "int"
+                    if isinstance(default, int) and not isinstance(default, bool) else "str")
+                default = "" if default is None else default
+            choices = spec.get("choices", spec.get("options", []))
+            if isinstance(choices, dict):
+                choices = [{"value": k, "label": v} for k, v in choices.items()]
+            elif isinstance(choices, (list, tuple)):
+                choices = [
+                    dict(c) if isinstance(c, dict) else {"value": c, "label": str(c)}
+                    for c in choices
+                ]
+            else:
+                choices = []
+            if kind == "choice" and not choices:
+                kind = "str"
+            item = {
+                "key": key,
+                "label": label,
+                "type": kind,
+                "default": default,
+                "help": str(spec.get("help") or spec.get("description") or ""),
+                "placeholder": str(spec.get("placeholder") or ""),
+            }
+            if choices:
+                item["choices"] = choices
+            for bound in ("min", "max", "step"):
+                if spec.get(bound) is not None:
+                    try:
+                        item[bound] = (int(spec[bound]) if kind == "int"
+                                       else float(spec[bound]))
+                    except (TypeError, ValueError):
+                        pass
+            out.append(item)
+        return out
+
+    def _module_schema(self, stem):
+        module = self.modules.get(str(stem))
+        if module is None:
+            return []
+        return self._normalize_schema(getattr(module, "PLUGIN_CONFIG", None))
+
+    def _sync_config(self, save=False):
+        """把模块里的参数定义同步到 config.json，并补齐默认值。"""
+        with self.lock:
+            plugins = self.config.setdefault("plugins", {})
+            changed = False
+            for stem in self.metadata:
+                schema = self._module_schema(stem)
+                if not schema:
+                    continue
+                entry = plugins.get(stem)
+                if not isinstance(entry, dict):
+                    entry = {}
+                old_schema = entry.get("schema")
+                if schema != old_schema:
+                    entry["schema"] = schema
+                    changed = True
+                values = entry.get("values")
+                if not isinstance(values, dict):
+                    values = {}
+                    changed = True
+                for spec in schema:
+                    key = spec["key"]
+                    if key not in values:
+                        values[key] = spec.get("default")
+                        changed = True
+                entry["values"] = values
+                plugins[stem] = entry
+            if changed and save:
+                self._save_config()
+            return changed
+
+    def get_config_schema(self, stem):
+        """返回插件参数定义；优先读 config.json，其次读模块 PLUGIN_CONFIG。"""
+        stem = str(stem)
+        entry = (self.config.get("plugins") or {}).get(stem) or {}
+        schema = self._normalize_schema(entry.get("schema"))
+        if not schema:
+            schema = self._module_schema(stem)
+        return schema
+
+    def _settings_key(self, stem):
+        stem = str(stem)
+        module = self.modules.get(stem)
+        pid = str(getattr(module, "PLUGIN_ID", "") or "") if module else ""
+        return pid
+
+    def get_settings(self, stem):
+        """返回插件当前参数；config.json 值 + 本次生成的运行时覆盖。"""
+        stem = str(stem)
+        schema = self.get_config_schema(stem)
+        entry = (self.config.get("plugins") or {}).get(stem) or {}
+        values = dict(entry.get("values") or {})
+        out = {}
+        for spec in schema:
+            key = spec["key"]
+            out[key] = values.get(key, spec.get("default"))
+        pid = self._settings_key(stem)
+        for key in (stem, pid):
+            override = self.runtime_settings.get(str(key)) if key else None
+            if isinstance(override, dict):
+                for k, v in override.items():
+                    if k in out:
+                        out[k] = v
+        return out
+
+    def all_settings(self):
+        return {stem: self.get_settings(stem) for stem in self.metadata
+                if self.get_config_schema(stem)}
+
+    @staticmethod
+    def _coerce_setting(spec, value):
+        kind = spec.get("type", "str")
+        label = spec.get("label") or spec.get("key")
+        if kind == "bool":
+            if isinstance(value, str):
+                return value.strip().lower() in ("1", "true", "yes", "on", "是", "开启")
+            return bool(value)
+        if kind == "int":
+            try:
+                number = int(float(str(value).strip()))
+            except (TypeError, ValueError):
+                raise ValueError("参数「%s」必须是整数" % label)
+            if spec.get("min") is not None and number < int(spec["min"]):
+                number = int(spec["min"])
+            if spec.get("max") is not None and number > int(spec["max"]):
+                number = int(spec["max"])
+            return number
+        if kind == "float":
+            try:
+                number = float(str(value).strip())
+            except (TypeError, ValueError):
+                raise ValueError("参数「%s」必须是数字" % label)
+            if spec.get("min") is not None:
+                number = max(float(spec["min"]), number)
+            if spec.get("max") is not None:
+                number = min(float(spec["max"]), number)
+            return number
+        if kind == "choice":
+            text = str(value)
+            allowed = [str(c.get("value")) for c in spec.get("choices", [])]
+            if allowed and text not in allowed:
+                raise ValueError("参数「%s」只能选择：%s" % (label, "、".join(allowed)))
+            return text
+        return str(value)
+
+    def update_settings(self, stem, values):
+        """校验并保存单个插件的参数；返回合并后的完整参数。"""
+        stem = str(stem)
+        schema = self.get_config_schema(stem)
+        if not schema:
+            raise ValueError("插件 %s 没有声明可配置参数" % stem)
+        if not isinstance(values, dict):
+            raise ValueError("插件参数必须是 JSON 对象")
+        current = self.get_settings(stem)
+        for spec in schema:
+            key = spec["key"]
+            if key in values:
+                current[key] = self._coerce_setting(spec, values[key])
+        with self.lock:
+            entry = self.config.setdefault("plugins", {}).setdefault(stem, {})
+            entry["schema"] = schema
+            entry["values"] = dict(current)
+            self._save_config()
+        self._log("参数已保存：%s（%s）" % (stem, ", ".join(
+            "%s=%s" % (k, v) for k, v in current.items())))
+        return current
+
+    def reset_settings(self, stem):
+        schema = self.get_config_schema(stem)
+        if not schema:
+            return {}
+        values = {spec["key"]: spec.get("default") for spec in schema}
+        return self.update_settings(stem, values)
 
     def _log(self, message, level="info"):
         prefix = {"error": "[x]", "warn": "[!]", "info": "[i]"}.get(level, "[i]")
@@ -6746,6 +7048,7 @@ class PluginManager:
                     self.metadata.pop(stem, None)
                     self.file_state.pop(stem, None)
                     self._log("已卸载被删除的插件 %s" % stem, "warn")
+            self._sync_config(save=True)
             return dict(self.modules)
 
     def reload(self):
@@ -6814,6 +7117,8 @@ class PluginManager:
                 "file": meta.get("file", stem + ".py"),
                 "enabled": self.is_enabled(stem, self.modules.get(stem)),
                 "error": self.errors.get(stem),
+                "has_settings": bool(self.get_config_schema(stem)),
+                "settings": self.get_settings(stem),
             })
         return out
 
@@ -6821,8 +7126,8 @@ class PluginManager:
         """
         在所有已启用插件上触发一个阶段；单个插件失败只记录红字日志。
 
-        返回 PluginAPI。调用方可以从返回值的 .extras 取回插件新增/修改后的
-        extras，从而兼容插件替换字典的情况。
+        api.settings 会在调用每个插件前切换为该插件在 plugins/config.json
+        中的参数，插件用 api.setting("key", default) 读取。
         """
         stage = str(stage)
         if stage not in PLUGIN_STAGES:
@@ -6838,6 +7143,8 @@ class PluginManager:
             allowed = getattr(mod, "PLUGIN_STAGES", ())
             if allowed and stage not in tuple(allowed):
                 continue
+            api.plugin_id = str(getattr(mod, "PLUGIN_ID", stem) or stem)
+            api.settings = self.get_settings(stem)
             target = getattr(mod, "PLUGIN", None)
             try:
                 if target is not None and callable(getattr(target, "run", None)):
@@ -7091,7 +7398,8 @@ class RegionNbtCache:
 
 
 def assemble_cached_regions(cache, world_dir, emit=None, incremental=False,
-                            incremental_overwrite=False, backup_on=True):
+                            incremental_overwrite=False, backup_on=True,
+                            cancel_callback=None):
     """
     从 RegionNbtCache 逐个读回 Region，调用 write_region 合并成 .mca。
 
@@ -7103,6 +7411,7 @@ def assemble_cached_regions(cache, world_dir, emit=None, incremental=False,
     total_bytes = 0
     regions = 0
     for rx, rz, path in cache.list_regions():
+        _check_cancel(cancel_callback, emit, "最终合并 Region r.%d.%d 前" % (rx, rz))
         entries = cache.read_region(path)
         if not entries:
             cache.remove_region(path)
@@ -7129,7 +7438,7 @@ def stream_write_world(world_dir, H, extras, ground, width, emit=None,
                        progress_preview=None, incremental=False,
                        incremental_overwrite=False, backup_on=True,
                        batch_chunks=128, cache_dir=None,
-                       memory_limit_mb=None):
+                       memory_limit_mb=None, cancel_callback=None):
     """
     流式写盘：一次只处理一个 region（32x32 区块）的一批区块。
 
@@ -7154,6 +7463,7 @@ def stream_write_world(world_dir, H, extras, ground, width, emit=None,
 
     for rz in range((chunks_per_axis + 31) // 32):
         for rx in range((chunks_per_axis + 31) // 32):
+            _check_cancel(cancel_callback, emit, "流式 Region r.%d.%d 前" % (rx, rz))
             region_path = os.path.join(world_dir, "region", "r.%d.%d.mca" % (rx, rz))
             entries = {}
             touched = set()
@@ -7179,6 +7489,7 @@ def stream_write_world(world_dir, H, extras, ground, width, emit=None,
                 nonlocal job_buffer
                 if not job_buffer:
                     return
+                _check_cancel(cancel_callback, emit, "流式区块批次前")
                 if MAX_WORKERS > 1 and len(job_buffer) > 2:
                     build_chunks(job_buffer, MAX_WORKERS, emit, on_result=accept,
                                  max_workers=MAX_WORKERS, chunksize=CHUNK_BATCH)
@@ -7237,6 +7548,7 @@ def stream_write_world(world_dir, H, extras, ground, width, emit=None,
             if not entries:
                 continue
 
+            _check_cancel(cancel_callback, emit, "Region r.%d.%d 落盘前" % (rx, rz))
             if cache is not None:
                 # 只把当前 Region 的 NBT 字节流落盘；entries 立刻释放。
                 cached_chunks = len(entries)
@@ -7272,7 +7584,8 @@ def stream_write_world(world_dir, H, extras, ground, width, emit=None,
         # 所有 Region 的 NBT 已经落盘；最后逐个读回合并成真正的 .mca。
         written, total_bytes, regions = assemble_cached_regions(
             cache, world_dir, emit=emit, incremental=incremental,
-            incremental_overwrite=incremental_overwrite, backup_on=backup_on)
+            incremental_overwrite=incremental_overwrite, backup_on=backup_on,
+            cancel_callback=cancel_callback)
         cache.cleanup()
     return written, total_bytes, regions
 
@@ -7294,7 +7607,9 @@ def generate_world(bbox, save_path, status_callback,
                    streaming=None, datapack_on=True, create_on=True,
                    landuse_detail_on=True, seam_smooth_on=True,
                    stream_batch_chunks=128, plugins_enabled=(),
-                   plugin_dir=None, stream_cache_dir=None,
+                   plugin_dir=None, plugin_settings=None,
+                   cancel_callback=None,
+                   stream_cache_dir=None,
                    stream_memory_limit_mb=STREAM_MEMORY_LIMIT_MB):
     """
     生成一个完整的 Minecraft Java 版存档。
@@ -7368,6 +7683,12 @@ def generate_world(bbox, save_path, status_callback,
     plugin_dir : str
         插件目录，默认是 core.py 同级的 plugins/。GUI 打包后应传 exe 同级的
         plugins/，否则 PyInstaller 单文件模式会去 _MEIPASS 临时目录找插件。
+    plugin_settings : dict | None
+        本次生成使用的插件参数快照，格式 {插件 stem 或 id: {key: value}}。
+        未提供的插件会读取 plugins/config.json 中的已保存值。
+    cancel_callback : callable | None
+        协作式取消回调；返回 True 时在安全节点抛出 GenerationCancelled，
+        用于 GUI 的“跳过当前任务”。
     stream_cache_dir : str
         流式 NBT 临时缓存目录；为空时自动 tempfile.mkdtemp()，生成结束清理。
     stream_memory_limit_mb : int
@@ -7409,6 +7730,7 @@ def generate_world(bbox, save_path, status_callback,
         raise RuntimeError("缺少 Pillow，请先执行：pip install Pillow")
 
     emit = status_callback
+    _check_cancel(cancel_callback, emit, "启动前")
     t_start = time.time()
     warnings = []
     spool_root = None
@@ -7476,7 +7798,9 @@ def generate_world(bbox, save_path, status_callback,
                 size, size, width, width))
 
             plugin_manager = PluginManager(plugin_dir=plugin_dir,
-                                           enabled=plugins_enabled, emit=emit)
+                                           enabled=plugins_enabled, emit=emit,
+                                           settings=plugin_settings)
+            _check_cancel(cancel_callback, emit, "插件初始化后")
             _emit(emit, "[i] 插件目录：%s（已启用 %d 个）" % (
                 plugin_manager.plugin_dir, len(plugin_manager.enabled_ids())))
             plugin_manager.run_plugins("before_terrain", {
@@ -7487,6 +7811,7 @@ def generate_world(bbox, save_path, status_callback,
             })
 
             # ---------- 1. 地形 ----------
+            _check_cancel(cancel_callback, emit, "地形生成前")
             parent = os.path.dirname(world_dir.rstrip(os.sep)) or "."
             os.makedirs(parent, exist_ok=True)
             if not heightmap_path:
@@ -7747,6 +8072,7 @@ def generate_world(bbox, save_path, status_callback,
                 _emit(emit, "[i] 已关闭 OSM，生纯地形")
 
             # ---------- 2.2 插件生命周期：建筑完成（纯地形也会触发） ----------
+            _check_cancel(cancel_callback, emit, "建筑阶段完成后")
             plugin_api = plugin_manager.run_plugins("after_buildings", {
                 "bbox": (south, west, north, east), "size": size, "width": width,
                 "H": H, "extras": extras, "proj": proj, "roads": plugin_roads,
@@ -7782,6 +8108,7 @@ def generate_world(bbox, save_path, status_callback,
                             _spool.flush()
 
             # ---------- 3. 写区块 ----------
+            _check_cancel(cancel_callback, emit, "写区块前")
             if streaming_mode:
                 _emit(emit, "[>] 流式写盘：按 region 分块编码，单次内存只保留一个批次")
                 total_chunks = max(1, ((width // 16) ** 2))
@@ -7793,7 +8120,8 @@ def generate_world(bbox, save_path, status_callback,
                     backup_on=bool(backup_on),
                     batch_chunks=int(stream_batch_chunks),
                     cache_dir=stream_cache_root,
-                    memory_limit_mb=stream_memory_limit_mb)
+                    memory_limit_mb=stream_memory_limit_mb,
+                    cancel_callback=cancel_callback)
                 stale = 0
                 touched = set()
                 _emit(emit, "[+] 流式写盘完成：%d 个区块，%d 个 region，%d 字节" % (
@@ -7876,15 +8204,20 @@ def generate_world(bbox, save_path, status_callback,
 
                 if incremental:
                     _emit(emit, "[>] 增量安全模式：只填旧空气格；已有方块与玩家基地全部保留")
+                _check_cancel(cancel_callback, emit, "编码区块前")
                 if MAX_WORKERS > 1 and len(jobs) > 2:
                     _emit(emit, "[>] 并行编码 %d 个区块（%d 进程）" % (len(jobs), MAX_WORKERS))
                     build_chunks(jobs, MAX_WORKERS, emit, on_result=accept_chunk,
                                  max_workers=MAX_WORKERS, chunksize=CHUNK_BATCH)
+                    _check_cancel(cancel_callback, emit, "并行编码结束后")
                     _emit(emit, "[>] 区块 %d/%d 完成" % (written, total_chunks))
                 else:
-                    for j in jobs:
+                    for job_index, j in enumerate(jobs):
+                        if job_index % 64 == 0:
+                            _check_cancel(cancel_callback, emit, "编码区块批次前")
                         accept_chunk(_chunk_job(j))
                 progress_preview(force=True)
+                _check_cancel(cancel_callback, emit, "region 落盘前")
                 try:
                     nbytes = write_region(region_path, entries, incremental=incremental,
                                           merge_indices=touched,
@@ -7899,6 +8232,7 @@ def generate_world(bbox, save_path, status_callback,
                     _emit(emit, "[i] 文件里原有 %d 个区块，本次写入 %d 个，其余保留" % (
                         stale, written))
 
+            _check_cancel(cancel_callback, emit, "写盘完成，后处理前")
             schem = None
             if schematic:
                 try:

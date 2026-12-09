@@ -95,9 +95,11 @@ PLUGIN_MAX_BYTES = 2 * 1024 * 1024
 
 GITHUB_URL = "https://github.com/cyrus8765/MC-OSM-Generator"
 PROJECT_NAME = "MC-OSM-Generator"
-VERSION = "v2.1.0 · STREAMING EXPORT"
-CURRENT_VERSION = "2.1.0"
+VERSION = "v2.1.3 · PLUGIN CONFIG"
+CURRENT_VERSION = "2.1.3"
 RELEASE_API = "https://api.github.com/repos/cyrus8765/MC-OSM-Generator/releases/latest"
+
+_APP_INSTANCE = None
 
 BG = "#0b0f17"
 PANEL = "#111827"
@@ -142,14 +144,32 @@ PLACE_PRESETS = [
 ]
 
 
-def _default_save_path():
-    if platform.system() == "Windows":
-        base = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), ".minecraft", "saves")
-    elif platform.system() == "Darwin":
-        base = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "minecraft", "saves")
+def _minecraft_saves_root():
+    """返回当前系统最可能的 Minecraft Java 存档根目录（saves/）。"""
+    system = platform.system()
+    if system == "Windows":
+        roaming = os.environ.get("APPDATA") or os.path.expanduser("~")
+        primary = os.path.join(roaming, ".minecraft", "saves")
+        candidates = [primary]
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            candidates.append(os.path.join(local, ".minecraft", "saves"))
+    elif system == "Darwin":
+        primary = os.path.join(
+            os.path.expanduser("~"), "Library", "Application Support",
+            "minecraft", "saves")
+        candidates = [primary]
     else:
-        base = os.path.join(os.path.expanduser("~"), ".minecraft", "saves")
-    return os.path.join(base, "OSMWorld")
+        primary = os.path.join(os.path.expanduser("~"), ".minecraft", "saves")
+        candidates = [primary]
+    for path in candidates:
+        if os.path.isdir(path):
+            return path
+    return primary
+
+
+def _default_save_path():
+    return os.path.join(_minecraft_saves_root(), "OSMWorld")
 
 
 def default_config():
@@ -191,6 +211,7 @@ def default_config():
         "sftp_remote_dir": "/root/server/world",
         "sftp_auto": False,
         "enabled_plugins": [],
+        "plugin_settings": {},
     }
 
 
@@ -464,7 +485,14 @@ class App(ctk.CTk):
         self.cfg = self.cfgm.load()
 
         self.log_queue = queue.Queue()
+        self.log_records = []
+        self._log_filter = "全部"
         self.busy = False
+        self.skip_current = False
+        self.queue_paused = False
+        self.pause_event = threading.Event()
+        self.pause_event.set()
+        self.skipped_tasks = 0
         self.preview_image = None
         self.preview_path = ""
         self.progress_path = ""
@@ -575,12 +603,26 @@ class App(ctk.CTk):
         self.status_mem.grid(row=0, column=1, sticky="w", pady=1)
         self.status_eta = ctk.CTkLabel(
             bar, text="ETA: --", font=("Consolas", 9), text_color=CYAN, anchor="e")
-        self.status_eta.grid(row=0, column=2, sticky="e", padx=(12, 12), pady=1)
+        self.status_eta.grid(row=0, column=2, sticky="e", padx=(12, 8), pady=1)
+        self.btn_status_folder = ctk.CTkButton(
+            bar, text="📂 打开存档目录", width=116, height=20,
+            fg_color="transparent", hover_color="#162335",
+            border_width=1, border_color="#233043", text_color=CYAN,
+            font=("Microsoft YaHei UI", 8),
+            command=self._open_current_world)
+        self.btn_status_folder.grid(row=0, column=3, sticky="e", padx=(0, 6), pady=2)
+        self.btn_pause_queue = ctk.CTkButton(
+            bar, text="⏸️ 暂停队列", width=104, height=20,
+            fg_color="transparent", hover_color="#162335",
+            border_width=1, border_color="#233043", text_color="#ffb648",
+            font=("Microsoft YaHei UI", 8), state="disabled",
+            command=self._toggle_queue_pause)
+        self.btn_pause_queue.grid(row=0, column=4, sticky="e", padx=(0, 12), pady=2)
         self.transfer_bar = ctk.CTkProgressBar(
             bar, height=3, corner_radius=0, progress_color=CYAN,
             fg_color="#111827")
         self.transfer_bar.set(0)
-        self.transfer_bar.grid(row=1, column=0, columnspan=3, sticky="ew",
+        self.transfer_bar.grid(row=1, column=0, columnspan=5, sticky="ew",
                                padx=12, pady=(0, 3))
         self.transfer_bar.grid_remove()
 
@@ -641,10 +683,11 @@ class App(ctk.CTk):
         self.start_generate()
 
     def _on_open_dir_shortcut(self, _event=None):
-        self._open_folder()
+        self._open_current_world()
 
     def _clear_log(self):
         try:
+            self.log_records = []
             self.log.configure(state="normal")
             self.log.delete("1.0", "end")
             self.log.configure(state="disabled")
@@ -1013,6 +1056,10 @@ class App(ctk.CTk):
         ctk.CTkButton(row, text="浏览", width=64, height=34, fg_color=CARD,
                       hover_color="#1b2836", border_width=1, border_color="#233043",
                       text_color=CYAN, command=self._browse_dir).grid(row=0, column=1, padx=(8, 0))
+        ctk.CTkButton(row, text="自动定位", width=74, height=34, fg_color="#10212b",
+                      hover_color="#163441", border_width=1, border_color="#1f5a69",
+                      text_color=GREEN, command=self._auto_locate_save
+                      ).grid(row=0, column=2, padx=(6, 0))
 
         self._label(f, "世界名称").grid(row=2, column=0, sticky="w", **pad)
         self.v_world = tk.StringVar()
@@ -1577,6 +1624,12 @@ class App(ctk.CTk):
         try:
             if os.path.isdir(PLUGIN_BUNDLED_DIR):
                 for fn in sorted(os.listdir(PLUGIN_BUNDLED_DIR)):
+                    if fn == "config.json":
+                        src = os.path.join(PLUGIN_BUNDLED_DIR, fn)
+                        dst = os.path.join(PLUGIN_DIR, fn)
+                        if os.path.isfile(src) and not os.path.isfile(dst):
+                            shutil.copy2(src, dst)
+                        continue
                     if (not fn.endswith(".py") or fn == "plugin_template.py"
                             or fn.startswith("_")):
                         continue
@@ -1959,12 +2012,26 @@ class App(ctk.CTk):
                 font=("Microsoft YaHei UI", 9))
             switch.configure(command=lambda e=entry, v=var: self._on_market_toggle(e, v))
             switch.grid(row=0, column=0, sticky="e")
+            schema = []
+            if self.plugin_manager is not None:
+                try:
+                    schema = self.plugin_manager.get_config_schema(self._plugin_key(entry))
+                except Exception:
+                    schema = []
+            if schema:
+                ctk.CTkButton(
+                    action, text="⚙️ 设置", width=66, height=24,
+                    fg_color=CARD, hover_color="#1b2836", border_width=1,
+                    border_color="#233043", text_color=CYAN,
+                    font=("Microsoft YaHei UI", 9),
+                    command=lambda e=entry: self._open_plugin_settings(e)
+                ).grid(row=1, column=0, sticky="e", pady=(4, 0))
             if self.plugin_manager is not None:
                 err = self.plugin_manager.errors.get(self._plugin_key(entry))
                 if err:
                     ctk.CTkLabel(action, text="加载失败", text_color="#ff7a7a",
                                  font=("Microsoft YaHei UI", 8)
-                                 ).grid(row=1, column=0, sticky="e", pady=(2, 0))
+                                 ).grid(row=2, column=0, sticky="e", pady=(2, 0))
         else:
             key = self._plugin_key(entry)
             busy = key in self.plugin_downloading
@@ -1976,6 +2043,161 @@ class App(ctk.CTk):
                 state="disabled" if busy else "normal",
                 command=lambda e=entry: self._download_plugin(e))
             btn.grid(row=0, column=0, sticky="e")
+
+    def _open_plugin_settings(self, entry):
+        """根据插件 PLUGIN_CONFIG / plugins/config.json 动态生成参数弹窗。"""
+        key = self._plugin_key(entry)
+        if self.plugin_manager is None:
+            messagebox.showwarning("插件未就绪", "插件管理器还没有初始化，请稍后重试。")
+            return
+        try:
+            schema = self.plugin_manager.get_config_schema(key)
+            values = self.plugin_manager.get_settings(key)
+        except Exception as exc:
+            messagebox.showerror("参数读取失败", str(exc))
+            return
+        if not schema:
+            messagebox.showinfo("没有参数", "插件 %s 没有声明可配置参数。" % key)
+            return
+
+        top = ctk.CTkToplevel(self)
+        top.title("⚙️ %s · 插件参数" % (entry.get("name") or key))
+        top.geometry("548x%d" % min(720, 210 + len(schema) * 86))
+        top.minsize(480, 300)
+        top.configure(fg_color=PANEL)
+        top.transient(self)
+        top.grab_set()
+        top.protocol("WM_DELETE_WINDOW", top.destroy)
+
+        ctk.CTkLabel(top, text=entry.get("name") or key,
+                     font=("Microsoft YaHei UI", 16, "bold"),
+                     text_color=CYAN).pack(anchor="w", padx=22, pady=(18, 2))
+        ctk.CTkLabel(
+            top, text="参数会写入 plugins/config.json，并在生成世界时传给插件。",
+            font=("Microsoft YaHei UI", 9), text_color=DIM, anchor="w",
+            wraplength=500, justify="left").pack(anchor="w", padx=22, pady=(0, 8))
+
+        form = ctk.CTkScrollableFrame(top, fg_color=PANEL_2, corner_radius=10,
+                                      border_width=1, border_color="#1e2b3d")
+        form.pack(fill="both", expand=True, padx=18, pady=(0, 8))
+        form.grid_columnconfigure(0, weight=1)
+
+        variables = {}
+        choice_maps = {}
+        for row, spec in enumerate(schema):
+            key_name = spec.get("key")
+            kind = spec.get("type", "str")
+            default = spec.get("default")
+            current = values.get(key_name, default)
+            box = ctk.CTkFrame(form, fg_color="transparent")
+            box.grid(row=row, column=0, sticky="ew", padx=8, pady=(8, 3))
+            box.grid_columnconfigure(0, weight=1)
+            ctk.CTkLabel(box, text=spec.get("label") or key_name, anchor="w",
+                         font=("Microsoft YaHei UI", 11, "bold"),
+                         text_color=TEXT).grid(row=0, column=0, sticky="w")
+            if kind == "choice":
+                labels = []
+                mapping = {}
+                for choice in spec.get("choices", []):
+                    value = str(choice.get("value"))
+                    label = str(choice.get("label") or value)
+                    labels.append(label)
+                    mapping[label] = value
+                selected = next((label for label, value in mapping.items()
+                                 if value == str(current)), labels[0] if labels else "")
+                var = tk.StringVar(value=selected)
+                widget = ctk.CTkOptionMenu(
+                    box, values=labels or [""], variable=var, height=32,
+                    fg_color=CARD, button_color="#1b2836",
+                    button_hover_color="#233043", text_color=TEXT,
+                    dropdown_fg_color=PANEL, dropdown_text_color=TEXT,
+                    corner_radius=8)
+                variables[key_name] = var
+                choice_maps[key_name] = mapping
+            elif kind == "bool":
+                var = tk.BooleanVar(value=bool(current))
+                widget = ctk.CTkSwitch(
+                    box, text="开启", variable=var, progress_color=CYAN,
+                    text_color=TEXT, font=("Microsoft YaHei UI", 10))
+                variables[key_name] = var
+            else:
+                var = tk.StringVar(value="" if current is None else str(current))
+                widget = ctk.CTkEntry(
+                    box, textvariable=var, height=32, fg_color=CARD,
+                    border_color="#233043", text_color=TEXT, corner_radius=8,
+                    placeholder_text=spec.get("placeholder") or "")
+                variables[key_name] = var
+            widget.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+            help_text = spec.get("help") or ""
+            if help_text:
+                ctk.CTkLabel(box, text=help_text, anchor="w", justify="left",
+                             wraplength=470, font=("Microsoft YaHei UI", 8),
+                             text_color=DIM).grid(row=2, column=0, sticky="w", pady=(2, 0))
+
+        def reset_defaults():
+            for spec in schema:
+                key_name = spec.get("key")
+                default = spec.get("default")
+                if spec.get("type") == "choice":
+                    mapping = choice_maps.get(key_name, {})
+                    for label, value in mapping.items():
+                        if value == str(default):
+                            variables[key_name].set(label)
+                            break
+                elif spec.get("type") == "bool":
+                    variables[key_name].set(bool(default))
+                else:
+                    variables[key_name].set("" if default is None else str(default))
+
+        def save_settings():
+            payload = {}
+            for spec in schema:
+                key_name = spec.get("key")
+                kind = spec.get("type")
+                if kind == "choice":
+                    payload[key_name] = choice_maps.get(key_name, {}).get(
+                        variables[key_name].get(), variables[key_name].get())
+                elif kind == "bool":
+                    payload[key_name] = bool(variables[key_name].get())
+                else:
+                    payload[key_name] = variables[key_name].get()
+            try:
+                updated = self.plugin_manager.update_settings(key, payload)
+            except Exception as exc:
+                messagebox.showerror("参数无效", str(exc), parent=top)
+                return
+            self.cfg["plugin_settings"] = self.plugin_manager.all_settings()
+            self.cfgm.save(self.cfg)
+            self._append_log("[+] 插件参数已保存：%s（%s）\n" % (
+                entry.get("name") or key,
+                ", ".join("%s=%s" % (k, v) for k, v in updated.items())))
+            top.destroy()
+            self._refresh_market_cards()
+
+        foot = ctk.CTkFrame(top, fg_color="transparent")
+        foot.pack(fill="x", padx=22, pady=(0, 16))
+        ctk.CTkButton(foot, text="恢复默认", width=92, height=32,
+                      fg_color=CARD, hover_color="#1b2836", border_width=1,
+                      border_color="#233043", text_color=VIOLET,
+                      command=reset_defaults).pack(side="left")
+        ctk.CTkButton(foot, text="取消", width=76, height=32,
+                      fg_color=CARD, hover_color="#1b2836", border_width=1,
+                      border_color="#233043", text_color=DIM,
+                      command=top.destroy).pack(side="right")
+        ctk.CTkButton(foot, text="保存参数", width=96, height=32,
+                      fg_color=CYAN, hover_color="#67f2ff", text_color="#031018",
+                      font=("Microsoft YaHei UI", 10, "bold"),
+                      command=save_settings).pack(side="right", padx=(0, 8))
+        top.after(40, top.lift)
+
+    def _plugin_settings_snapshot(self):
+        if self.plugin_manager is not None:
+            try:
+                return self.plugin_manager.all_settings()
+            except Exception:
+                pass
+        data = self.cfg.get("plugin_settings")
+        return dict(data) if isinstance(data, dict) else {}
 
     def _persist_plugin_state(self):
         try:
@@ -2145,6 +2367,17 @@ class App(ctk.CTk):
                       hover_color="#1b2836", border_width=1, border_color="#233043",
                       text_color=VIOLET, font=("Microsoft YaHei UI", 11),
                       command=self._reset_defaults).pack(side="right")
+        ctk.CTkLabel(bar, text="日志过滤", font=("Microsoft YaHei UI", 9),
+                     text_color=DIM).pack(side="right", padx=(0, 5))
+        self.log_filter_var = tk.StringVar(value="全部")
+        self.log_filter = ctk.CTkOptionMenu(
+            bar, values=["全部", "成功", "警告", "错误"],
+            variable=self.log_filter_var, width=88, height=28,
+            fg_color=CARD, button_color="#1b2836", button_hover_color="#233043",
+            text_color=CYAN, dropdown_fg_color=PANEL, dropdown_text_color=TEXT,
+            font=("Microsoft YaHei UI", 9),
+            command=self._on_log_filter_change)
+        self.log_filter.pack(side="right", padx=(0, 8))
 
         self.log = ctk.CTkTextbox(right, fg_color="#05070a", text_color=GREEN,
                                   font=("Consolas", 12), corner_radius=10,
@@ -2421,6 +2654,7 @@ class App(ctk.CTk):
             "sftp_remote_dir": self.v_sftp_remote.get().strip() if hasattr(self, "v_sftp_remote") else "",
             "sftp_auto": bool(self.v_sftp_auto.get()) if hasattr(self, "v_sftp_auto") else False,
             "enabled_plugins": sorted(self.enabled_plugins),
+            "plugin_settings": self._plugin_settings_snapshot(),
             "geojson_path": self.v_geojson.get().strip(),
             "local_osm_path": self.v_local_osm.get().strip(),
             "palette_path": self.v_palette.get().strip(),
@@ -2437,6 +2671,21 @@ class App(ctk.CTk):
         path = filedialog.askdirectory(initialdir=os.path.dirname(self.v_save.get() or APP_DIR))
         if path:
             self.v_save.set(path)
+
+    def _auto_locate_save(self):
+        """按当前系统定位 Minecraft Java 的 saves/ 并拼上世界名。"""
+        root = _minecraft_saves_root()
+        raw_name = self.v_world.get().strip() or "OSMWorld"
+        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_name).strip(" .")
+        safe_name = (safe_name or "OSMWorld")[:80]
+        target = os.path.join(root, safe_name)
+        self.v_save.set(target)
+        if os.path.isdir(root):
+            self._append_log("[+] 已定位 Minecraft 存档根目录：%s\n" % root)
+            self.lbl_state.configure(text="存档路径已自动定位", text_color=GREEN)
+        else:
+            self._append_log("[!] 没有找到 %s，已填入推荐路径；首次生成会自动创建。\n" % root)
+            self.lbl_state.configure(text="已填入推荐存档路径", text_color="#ffb648")
 
     def _browse_file(self):
         path = filedialog.askopenfilename(
@@ -2670,8 +2919,10 @@ class App(ctk.CTk):
                          text_color=DIM).grid(row=0, column=0, sticky="w", padx=6, pady=10)
             return
 
-        colors = {"pending": DIM, "running": CYAN, "done": GREEN, "error": "#ff7a7a"}
-        marks = {"pending": "·", "running": "▶", "done": "✓", "error": "!"}
+        colors = {"pending": DIM, "running": CYAN, "skipping": "#ffb648",
+                  "skipped": "#ffb648", "done": GREEN, "error": "#ff7a7a"}
+        marks = {"pending": "·", "running": "▶", "skipping": "⏹",
+                 "skipped": "⏭", "done": "✓", "error": "!"}
         for i, cfg in enumerate(self.tasks):
             state = self.task_states[i] if i < len(self.task_states) else "pending"
             row = ctk.CTkFrame(self.queue_scroll, fg_color=CARD, corner_radius=8,
@@ -2688,12 +2939,74 @@ class App(ctk.CTk):
             ctk.CTkLabel(row, text=self._task_sub(cfg), anchor="w",
                          font=("Consolas", 9), text_color=DIM
                          ).grid(row=1, column=1, sticky="ew", pady=(0, 6))
-            if not self.busy:
+            if self.busy and state in ("running", "skipping"):
+                if state == "skipping":
+                    ctk.CTkButton(
+                        row, text="跳过中…", width=70, height=26, state="disabled",
+                        fg_color=CARD, text_color="#ffb648",
+                        font=("Microsoft YaHei UI", 9)
+                    ).grid(row=0, column=2, rowspan=2, padx=(2, 6))
+                else:
+                    ctk.CTkButton(
+                        row, text="⏹️ 跳过", width=66, height=26,
+                        fg_color="#2a2114", hover_color="#3a2d17",
+                        border_width=1, border_color="#6b4d1f", text_color="#ffb648",
+                        font=("Microsoft YaHei UI", 9),
+                        command=lambda idx=i: self._skip_task(idx)
+                    ).grid(row=0, column=2, rowspan=2, padx=(2, 6))
+            elif not self.busy:
                 ctk.CTkButton(row, text="×", width=26, height=26, fg_color="transparent",
                               hover_color="#2a1c22", text_color=DIM,
                               font=("Consolas", 13, "bold"),
                               command=lambda idx=i: self.remove_task(idx)
                               ).grid(row=0, column=2, rowspan=2, padx=(2, 6))
+
+    def _skip_task(self, index):
+        """请求中断当前正在运行的任务；真正中断由 core 的取消回调完成。"""
+        if not self.busy or index != self.current_task - 1:
+            return
+        self.skip_current = True
+        if index < len(self.task_states):
+            self.task_states[index] = "skipping"
+        self._refresh_queue()
+        self._append_log("[!] 已请求跳过任务 %d，正在安全中断……\n" % (index + 1))
+        self.lbl_state.configure(text="正在跳过任务 %d…" % (index + 1),
+                                 text_color="#ffb648")
+
+    def _toggle_queue_pause(self):
+        if not self.busy:
+            return
+        if self.queue_paused:
+            self.queue_paused = False
+            self.pause_event.set()
+            self.btn_pause_queue.configure(text="⏸️ 暂停队列")
+            self.lbl_state.configure(text="队列已恢复", text_color=CYAN)
+            self._append_log("[>] 队列已恢复。\n")
+        else:
+            self.queue_paused = True
+            self.pause_event.clear()
+            self.btn_pause_queue.configure(text="▶️ 恢复队列")
+            self.lbl_state.configure(text="队列已暂停（当前任务完成后挂起）",
+                                     text_color="#ffb648")
+            self._append_log("[!] 队列已暂停；再次点击恢复。\n")
+
+    def _wait_queue_resume(self):
+        while self.queue_paused and not self.skip_current:
+            self.pause_event.wait(0.2)
+
+    def _open_current_world(self):
+        """打开当前/最近一次生成的世界目录。"""
+        raw = self.v_save.get().strip()
+        path = self.last_world_dir or (
+            os.path.abspath(os.path.expanduser(raw)) if raw else "")
+        if path and os.path.isdir(path):
+            self._open_path(path)
+            return
+        parent = os.path.dirname(path.rstrip(os.sep)) if path else ""
+        if parent and os.path.isdir(parent):
+            self._open_path(parent)
+            return
+        messagebox.showinfo("还没有世界", "当前还没有生成世界，也没有可打开的存档目录。")
 
     def remove_task(self, index):
         if self.busy or not (0 <= index < len(self.tasks)):
@@ -2723,6 +3036,10 @@ class App(ctk.CTk):
         self.cfgm.save(self.cfg)
         self.busy = True
         self.failed_tasks = 0
+        self.skipped_tasks = 0
+        self.skip_current = False
+        self.queue_paused = False
+        self.pause_event.set()
         self._voice_done = False
         self.total_tasks = len(tasks)
         self.current_task = 0
@@ -2734,6 +3051,7 @@ class App(ctk.CTk):
 
         self.btn_add.configure(state="disabled")
         self.btn_run.set_enabled(False, "准备队列…")
+        self.btn_pause_queue.configure(state="normal", text="⏸️ 暂停队列")
         self.lbl_state.configure(text="队列启动中…", text_color=CYAN)
         self.actions.grid_remove()
         self._set_log("")
@@ -2744,12 +3062,17 @@ class App(ctk.CTk):
         self.worker.start()
 
     def _queue_worker(self, total):
-        """子线程：按 FIFO 顺序逐条执行，串行，不并发写存档。"""
+        """子线程：FIFO 串行执行；支持暂停、恢复和协作式跳过当前任务。"""
         while True:
             try:
                 idx, cfg = self.task_queue.get_nowait()
             except queue.Empty:
                 break
+            self._wait_queue_resume()
+            if self.skip_current:
+                self.skip_current = False
+                self.log_queue.put(("__task_skipped__", (idx, total, "启动前已跳过")))
+                continue
             self.log_queue.put(("__task_start__", (idx, total, cfg)))
             self.progress_path = os.path.join(
                 tempfile.gettempdir(), "mc_osm_progress_%d_%d.png" % (os.getpid(), idx))
@@ -2761,8 +3084,13 @@ class App(ctk.CTk):
             try:
                 result = self._run_task(cfg, idx, total)
                 self.log_queue.put(("__task_done__", (idx, total, result)))
+            except core.GenerationCancelled:
+                self.log_queue.put(("__task_skipped__", (idx, total, "用户跳过")))
             except Exception:
                 self.log_queue.put(("__task_error__", (idx, total, traceback.format_exc())))
+            finally:
+                self.skip_current = False
+            self._wait_queue_resume()
         self.log_queue.put(("__all_done__", (total,)))
 
     def _run_task(self, cfg, idx, total):
@@ -2799,6 +3127,8 @@ class App(ctk.CTk):
             create_on=bool(cfg.get("create_on", True)),
             plugins_enabled=cfg.get("enabled_plugins", sorted(self.enabled_plugins)),
             plugin_dir=PLUGIN_DIR,
+            plugin_settings=cfg.get("plugin_settings") or self._plugin_settings_snapshot(),
+            cancel_callback=lambda: bool(self.skip_current),
         )
 
         # ---------- 额外格式导出：生成成功后，在当前任务线程里串行执行 ----------
@@ -2892,6 +3222,10 @@ class App(ctk.CTk):
                     self._on_task_done(payload)
                 elif kind == "__task_error__":
                     self._on_task_error(payload)
+                elif kind == "__task_skipped__":
+                    self._on_task_skipped(payload)
+                elif kind == "__fatal__":
+                    self._on_fatal_payload(payload)
                 elif kind == "__status__":
                     self.lbl_state.configure(text=str(payload), text_color=CYAN)
                 elif kind == "__all_done__":
@@ -2924,22 +3258,41 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
+    @staticmethod
+    def _classify_log_line(line):
+        low = str(line).lower()
+        if "[x]" in low or "error" in low or "traceback" in low or "exception" in low:
+            return "err"
+        if "[!]" in line:
+            return "warn"
+        if "[+]" in line or "[✓]" in line or "[✔]" in line:
+            return "ok"
+        return "info"
+
+    def _log_visible(self, tag):
+        mode = getattr(self, "_log_filter", "全部")
+        if mode == "全部":
+            return True
+        if mode == "成功":
+            return tag == "ok"
+        if mode == "警告":
+            return tag == "warn"
+        if mode == "错误":
+            return tag == "err"
+        return True
+
     def _append_log(self, text):
         try:
             self.log.configure(state="normal")
             for line in str(text).splitlines(True):
-                low = line.lower()
-                if "[x]" in low or "error" in low or "traceback" in low:
-                    tag = "err"
-                elif "[!]" in line:
-                    tag = "warn"
-                elif "[+]" in line:
-                    tag = "ok"
-                else:
-                    tag = "info"
-                self.log.insert("end", line, tag)
+                tag = self._classify_log_line(line)
+                self.log_records.append((line, tag))
+                if self._log_visible(tag):
+                    self.log.insert("end", line, tag)
+                    self._log_lines_added += 1
                 self._observe_progress(line)
-                self._log_lines_added += 1
+            if len(self.log_records) > MAX_LOG_LINES:
+                del self.log_records[:max(1, len(self.log_records) - MAX_LOG_LINES)]
             self._trim_log()
             self.log.configure(state="disabled")
             if self._log_lines_added >= 100:
@@ -2947,6 +3300,35 @@ class App(ctk.CTk):
                 self._log_lines_added = 0
         except Exception:
             pass
+
+    def _rerender_log(self):
+        """按当前过滤条件重绘整个日志，不丢失原始记录。"""
+        try:
+            self.log.configure(state="normal")
+            self.log.delete("1.0", "end")
+            shown = 0
+            for line, tag in self.log_records:
+                if self._log_visible(tag):
+                    self.log.insert("end", line, tag)
+                    shown += 1
+            if shown == 0 and self.log_records:
+                self.log.insert("end", "[i] 当前过滤条件下没有日志。\n", "info")
+            self._log_lines_added = shown
+            self.log.configure(state="disabled")
+            self.log.see("end")
+        except Exception:
+            pass
+
+    def _on_log_filter_change(self, value):
+        self._log_filter = str(value or "全部")
+        self._rerender_log()
+        self._append_log("[i] 日志过滤：%s\n" % self._log_filter)
+
+    def _set_log(self, text):
+        """重置日志记录与显示，用于每次队列启动/恢复默认值。"""
+        self._clear_log()
+        if text:
+            self._append_log(text)
 
     def _trim_log(self):
         try:
@@ -2958,6 +3340,13 @@ class App(ctk.CTk):
 
     def _finish(self):
         self.busy = False
+        self.queue_paused = False
+        self.pause_event.set()
+        self.skip_current = False
+        try:
+            self.btn_pause_queue.configure(state="disabled", text="⏸️ 暂停队列")
+        except Exception:
+            pass
         self.btn_add.configure(state="normal")
         text = "🚀  开始生成队列 (%d)" % len(self.tasks) if self.tasks else "🚀  开始生成"
         self.btn_run.set_enabled(True, text)
@@ -3030,17 +3419,40 @@ class App(ctk.CTk):
             "生成失败",
             "任务 %d/%d 失败，完整堆栈已写入 crash_log.txt。\n\n%s" % (idx, total, tail[:220]))
 
+    def _on_task_skipped(self, payload):
+        idx, total, reason = payload
+        if idx - 1 < len(self.task_states):
+            self.task_states[idx - 1] = "skipped"
+        self.skipped_tasks += 1
+        self.skip_current = False
+        self._save_task_queue()
+        self._refresh_queue()
+        self._append_log("\n[!] 任务 %d/%d 已跳过：%s\n" % (idx, total, reason))
+        self.lbl_state.configure(text="[任务 %d/%d] 已跳过，继续下一条" % (idx, total),
+                                 text_color="#ffb648")
+
     def _on_all_done(self, payload):
         total = payload[0] if isinstance(payload, (tuple, list)) else self.total_tasks
         self._finish()
-        ok = max(0, total - self.failed_tasks)
+        ok = max(0, total - self.failed_tasks - self.skipped_tasks)
         self.lbl_state.configure(
-            text="队列完成 · 成功 %d / %d" % (ok, total),
-            text_color=GREEN if self.failed_tasks == 0 else "#ffb648")
-        self._append_log("\n[✓] 队列结束：成功 %d / %d，失败 %d\n" % (ok, total, self.failed_tasks))
+            text="队列完成 · 成功 %d / %d · 跳过 %d" % (ok, total, self.skipped_tasks),
+            text_color=GREEN if (self.failed_tasks == 0 and self.skipped_tasks == 0) else "#ffb648")
+        self._append_log(
+            "\n[✓] 队列结束：成功 %d / %d，失败 %d，跳过 %d\n" % (
+                ok, total, self.failed_tasks, self.skipped_tasks))
         if self.failed_tasks:
             self._append_log("[!] 失败任务的堆栈已写入 crash_log.txt，请查看日志。\n")
         self._announce_done(ok, total)
+
+    def _on_fatal_payload(self, payload):
+        source, trace = payload
+        tail = trace.strip().splitlines()[-1] if trace.strip() else "未知异常"
+        self._append_log("\n[x] 程序异常（%s）：%s\n" % (source, tail))
+        self._show_error_dialog(
+            "程序异常",
+            "%s。\n\n完整堆栈已写入：\n%s\n\n%s" % (
+                source, CRASH_LOG, tail[:240]))
 
     def _show_error_dialog(self, title, message):
         """红色错误弹窗：优先 CTkMessagebox，未安装则用同色系 Toplevel 兜底。"""
@@ -3335,6 +3747,18 @@ class App(ctk.CTk):
 
     # ------------------------------------------------------------ 重置 / 关闭
 
+    def report_callback_exception(self, exc_type, exc_value, tb):
+        """Tk 主线程回调异常：写 crash_log.txt + 红色弹窗，避免界面静默卡死。"""
+        trace = "".join(traceback.format_exception(exc_type, exc_value, tb))
+        _append_crash_log("Tk 主线程回调", trace)
+        try:
+            self._on_fatal_payload(("Tk 主线程回调", trace))
+        except Exception:
+            try:
+                sys.__excepthook__(exc_type, exc_value, tb)
+            except Exception:
+                pass
+
     def _reset_defaults(self):
         if self.busy:
             messagebox.showinfo("正在生成", "生成过程中不能重置参数。")
@@ -3365,13 +3789,73 @@ class App(ctk.CTk):
             self._save_task_queue()
         except Exception:
             pass
+        global _APP_INSTANCE
+        _APP_INSTANCE = None
         self.destroy()
+
+
+def _append_crash_log(source, trace):
+    """把崩溃堆栈追加到 crash_log.txt；自身绝不抛出。"""
+    path = CRASH_LOG
+    try:
+        with open(path, "a", encoding="utf-8") as fp:
+            fp.write("\n===== %s · %s =====\n%s\n" % (
+                time.strftime("%Y-%m-%d %H:%M:%S"), source, trace))
+    except Exception:
+        try:
+            fallback = os.path.join(tempfile.gettempdir(), "mc_osm_crash_log.txt")
+            with open(fallback, "a", encoding="utf-8") as fp:
+                fp.write("\n===== %s · %s =====\n%s\n" % (
+                    time.strftime("%Y-%m-%d %H:%M:%S"), source, trace))
+        except Exception:
+            pass
+
+
+def _global_excepthook(exc_type, exc_value, tb):
+    trace = "".join(traceback.format_exception(exc_type, exc_value, tb))
+    _append_crash_log("未捕获异常", trace)
+    app = _APP_INSTANCE
+    if app is not None:
+        try:
+            app.log_queue.put(("__fatal__", ("未捕获异常", trace)))
+            return
+        except Exception:
+            pass
+    try:
+        sys.__excepthook__(exc_type, exc_value, tb)
+    except Exception:
+        pass
+
+
+def _thread_excepthook(args):
+    if getattr(args, "exc_type", None) is None:
+        return
+    trace = "".join(traceback.format_exception(
+        args.exc_type, args.exc_value, args.exc_traceback))
+    source = "子线程 %s" % getattr(getattr(args, "thread", None), "name", "unknown")
+    _append_crash_log(source, trace)
+    app = _APP_INSTANCE
+    if app is not None:
+        try:
+            app.log_queue.put(("__fatal__", (source, trace)))
+        except Exception:
+            pass
+
+
+def _install_exception_hooks():
+    sys.excepthook = _global_excepthook
+    if hasattr(threading, "excepthook"):
+        threading.excepthook = _thread_excepthook
 
 
 def main():
     import multiprocessing
+    global _APP_INSTANCE
+    _APP_INSTANCE = None
     multiprocessing.freeze_support()
+    _install_exception_hooks()
     app = App()
+    _APP_INSTANCE = app
     try:
         icon_path = os.path.join(BUNDLE_DIR, "assets", "mc_osm.ico")
         if os.path.exists(icon_path):
