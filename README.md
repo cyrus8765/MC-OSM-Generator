@@ -72,7 +72,7 @@
 - **土地分类覆盖**：`landuse=farmland` 种成熟小麦，`landuse=forest` 额外密植树，`landuse=residential` 空地生成草方块与矮灌木。
 - **FIT_EXISTING 接缝**：旧边界向新区域做线性插值，再做邻格坡度限制，避免垂直地形墙；旧区块内部和玩家基地不被改写。
 - **Create 静态工厂**：识别 `man_made=works`，厂房内部生成 `create:shaft` / `create:cogwheel` / `create:large_cogwheel` / `create:mechanical_press` / `create:depot` 静态产线。
-- **标准 DataPack**：额外生成 `datapacks/mc_osm_city/`，包含 `pack.mcmeta`、结构 NBT、`worldgen/structure`、`template_pool`、`structure_set`；支持 `/locate structure mc_osm:city` 和 `/place structure mc_osm:city ~ ~ ~`。
+- **标准 DataPack**：额外生成 `datapacks/mc_osm_city/`，包含 `pack.mcmeta`、结构 NBT、`worldgen/structure`、`template_pool`、`structure_set`；支持 `/locate structure mc_osm:city` 和 `/place structure mc_osm:city ~ ~ ~`。大图流式模式默认只写 worldgen 元数据、跳过全城结构 NBT，避免破坏 OOM 目标；需要完整结构请对小块单独导出。
 - **纯 SFTP**：只压缩 `region/` 并通过 SFTP 上传 zip；不再执行远端 `unzip`、重启或任何接管命令。
 - **时光机**：多 region 时按每个 `r.x.z.mca` 分别保留最近 5 份备份，GUI 一键回滚。
 
