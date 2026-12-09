@@ -104,6 +104,10 @@ def main(argv=None):
                     help="关闭流式写盘（仅建议 <=512 小图）")
     ap.set_defaults(streaming=None)
     ap.add_argument("--quiet", action="store_true", help="只输出最终 JSON")
+    ap.add_argument("--plugins", default="",
+                    help="启用的插件 ID，逗号分隔；all 表示全部启用，留空表示关闭")
+    ap.add_argument("--plugin-dir", default="",
+                    help="插件目录，默认 cli.py 同级的 plugins/")
     args = ap.parse_args(argv)
 
     try:
@@ -151,6 +155,11 @@ def main(argv=None):
             streaming=args.streaming,
             datapack_on=not bool(args.no_datapack),
             create_on=not bool(args.no_create),
+            plugins_enabled=(None if str(args.plugins).strip().lower() == "all"
+                             else [p.strip() for p in str(args.plugins).split(",")
+                                   if p.strip()]),
+            plugin_dir=(args.plugin_dir or
+                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")),
         )
     except KeyboardInterrupt:
         print("\n[x] 已中断", file=sys.stderr)

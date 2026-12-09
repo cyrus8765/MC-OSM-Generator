@@ -27,6 +27,7 @@ icon = ICON_PATH if os.path.exists(ICON_PATH) else None
 
 datas = [
     (os.path.join(ROOT, "plugins"), "plugins"),
+    (os.path.join(ROOT, "plugins.json"), "."),
     (os.path.join(ROOT, "requirements.txt"), "."),
 ]
 datas += collect_data_files("rasterio")

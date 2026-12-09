@@ -32,6 +32,8 @@ import socket
 import struct
 import tempfile
 import threading
+import traceback
+import importlib
 import urllib.parse
 import urllib.request
 import time
@@ -1078,6 +1080,7 @@ BLACK_CONCRETE_BLOCK = "minecraft:black_concrete"
 BED_BLOCK = "minecraft:red_bed"
 GOLD_BLOCK = "minecraft:gold_block"
 RAIL_BLOCK = "minecraft:rail"
+SLIME_BLOCK = "minecraft:slime_block"
 
 # 前 27 项（0~26）是历史 id，绝对不能改顺序：存档、自检、旧缓存都依赖它们
 BLOCKS = ["minecraft:air", FLOOR_BLOCK, BODY_BLOCK, SUBSURFACE_BLOCK, SURFACE_BLOCK,
@@ -1240,6 +1243,7 @@ BID_CREATE_COGWHEEL_Z = _add_block("create:cogwheel", {"axis": "z"})
 BID_CREATE_LARGE_GEAR_Y = _add_block("create:large_cogwheel", {"axis": "y"})
 BID_CREATE_PRESS = _add_block("create:mechanical_press", {"facing": "north"})
 BID_CREATE_DEPOT = _add_block("create:depot")
+BID_SLIME = _add_block(SLIME_BLOCK)
 
 
 def pal_entry(bid):
@@ -6405,6 +6409,438 @@ def load_plugins(plugin_dir=None, emit=None):
     return modules
 
 
+
+# ============================================================================
+# 插件生命周期 / 插件市场运行时（v1.9）
+# ============================================================================
+PLUGIN_API_VERSION = "1.0"
+PLUGIN_STAGES = ("before_terrain", "after_terrain", "after_buildings",
+                 "before_write", "after_write")
+PLUGIN_SKIP_FILES = frozenset(("__init__.py", "plugin_template.py"))
+
+
+class PluginAPI:
+    """
+    传给插件的受控 API 上下文。
+
+    插件不要直接改 core 的全局变量；需要写方块时用 add_block/add_column，
+    需要箱子时用 add_chest。这样插件在普通 dict 和流式 ChunkSpool 两种
+    后端下都能工作，也不会把主流程的统计逻辑弄乱。
+    """
+
+    def __init__(self, stage="unknown", context=None, manager=None, emit=None):
+        ctx = context or {}
+        self.stage = str(stage)
+        self.manager = manager
+        self.bbox = tuple(ctx.get("bbox") or (0.0, 0.0, 0.0, 0.0))
+        self.size = int(ctx.get("size") or MAP_SIZE or 0)
+        self.width = int(ctx.get("width") or MAP_W or 0)
+        self.H = ctx.get("H")
+        self.extras = ctx.get("extras")
+        self.proj = ctx.get("proj")
+        self.roads = ctx.get("roads") or []
+        self.road_cells = ctx.get("road_cells") or set()
+        self.buildings = ctx.get("buildings") or []
+        self.block_entities = ctx.get("block_entities")
+        if self.block_entities is None:
+            self.block_entities = BLOCK_ENTITIES
+        self.world_dir = ctx.get("world_dir") or ""
+        self.level_name = ctx.get("level_name") or ""
+        self.seed = ctx.get("seed")
+        self.emit = emit or ctx.get("emit")
+        self.meta = dict(ctx.get("meta") or {})
+        self._rng = random.Random(
+            int(self.seed if self.seed is not None else SEED) ^ 0x5A17)
+
+    def log(self, message, level="info"):
+        """插件日志：error 用 [x] 让 GUI 显示红色，warn 用 [!]，其余用 [i]。"""
+        prefix = {"error": "[x]", "warn": "[!]", "info": "[i]"}.get(
+            str(level).lower(), "[i]")
+        _emit(self.emit, "%s [插件] %s" % (prefix, message))
+
+    @staticmethod
+    def _normalize_block_name(name):
+        text = str(name or "").strip()
+        if not text:
+            return "minecraft:air"
+        if ":" not in text:
+            return "minecraft:" + text
+        return text
+
+    def block_id(self, name):
+        """把 minecraft:xxx（可省略命名空间）转成当前 BLOCKS 的 id。"""
+        return NAME2BID.get(self._normalize_block_name(name))
+
+    def block_name(self, bid):
+        try:
+            return BLOCKS[int(bid)]
+        except Exception:
+            return "minecraft:air"
+
+    def height(self, x, z):
+        if self.H is None:
+            return None
+        try:
+            return int(self.H[int(z)][int(x)])
+        except Exception:
+            return None
+
+    def in_bounds(self, x, z):
+        return 0 <= int(x) < self.width and 0 <= int(z) < self.width
+
+    def add_block(self, x, y, z, block, replace=False):
+        """在指定坐标追加一个方块；block 可以是 BLOCKS id 或方块名。"""
+        if self.extras is None:
+            raise RuntimeError("当前阶段没有 extras，不能在 %s 阶段写方块" % self.stage)
+        x, y, z = int(x), int(y), int(z)
+        if not self.in_bounds(x, z):
+            return None
+        if isinstance(block, str):
+            bid = self.block_id(block)
+            if bid is None:
+                raise ValueError("未知方块：%s" % block)
+        else:
+            bid = int(block)
+        if not (0 < bid < len(BLOCKS)):
+            raise ValueError("方块 id 越界：%s" % bid)
+        key = (x, z)
+        segs = list(self.extras.get(key, []) or [])
+        if replace:
+            kept = []
+            for a, b, old in segs:
+                a, b = int(a), int(b)
+                if y < a or y > b:
+                    kept.append((a, b, old))
+                else:
+                    if a <= y - 1:
+                        kept.append((a, y - 1, old))
+                    if y + 1 <= b:
+                        kept.append((y + 1, b, old))
+            segs = kept
+        else:
+            # 同一坐标同一方块已经存在就不重复写；不同方块后写覆盖先写。
+            for a, b, old in segs:
+                if int(a) <= y <= int(b) and int(old) == bid:
+                    return bid
+        segs.append((y, y, bid))
+        self.extras[key] = segs
+        return bid
+
+    def add_column(self, x, z, y0, y1, block, replace=False):
+        """从 y0 到 y1 写一整段；逐格调用 add_block，兼容 ChunkSpool。"""
+        if int(y1) < int(y0):
+            return 0
+        count = 0
+        for y in range(int(y0), int(y1) + 1):
+            if self.add_block(x, y, z, block, replace=replace) is not None:
+                count += 1
+        return count
+
+    def add_chest(self, x, y, z, items=None, loot_table=None):
+        """放一个带战利品表的箱子；items 为 [(slot, 物品名, 数量)]。"""
+        bid = self.block_id("minecraft:chest")
+        if bid is None:
+            raise RuntimeError("当前方块表没有 chest")
+        self.add_block(x, y, z, bid, replace=True)
+        if items is None:
+            items = loot_items(self._rng)
+        if loot_table:
+            self.block_entities[(int(x), int(z))] = {
+                "y": int(y), "loot_table": str(loot_table),
+                "loot_seed": int(self._rng.randrange(1, 2147483647)),
+                "items": list(items or [])}
+        else:
+            self.block_entities[(int(x), int(z))] = {
+                "y": int(y), "items": list(items or [])}
+        return bid
+
+    def add_beacon(self, x, y, z):
+        bid = self.block_id("minecraft:beacon")
+        if bid is None:
+            raise RuntimeError("当前方块表没有 beacon")
+        self.add_block(x, y, z, bid, replace=True)
+        return bid
+
+
+class PluginManager:
+    """
+    插件热加载与生命周期管理器。
+
+    - 扫描 plugins/*.py，importlib 动态加载；
+    - 文件 mtime 变化时 reload，无需重启；
+    - 每个插件的导入 / run / 生命周期回调都被 try-except 隔离；
+    - enabled_plugins 由 config.json 提供；None 表示全部启用，[] 表示全部关闭。
+    """
+
+    def __init__(self, plugin_dir=None, enabled=None, emit=None):
+        self.plugin_dir = os.path.abspath(os.path.expanduser(
+            plugin_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")))
+        self.emit = emit
+        self.enabled = None if enabled is None else {str(v) for v in enabled}
+        self.modules = {}
+        self.metadata = {}
+        self.errors = {}
+        self.file_state = {}
+        self.last_ran = []
+        self.lock = threading.RLock()
+        try:
+            os.makedirs(self.plugin_dir, exist_ok=True)
+        except OSError:
+            pass
+        self.scan(force=True)
+
+    def _log(self, message, level="info"):
+        prefix = {"error": "[x]", "warn": "[!]", "info": "[i]"}.get(level, "[i]")
+        _emit(self.emit, "%s [插件] %s" % (prefix, message))
+
+    @staticmethod
+    def _stem(path):
+        return os.path.splitext(os.path.basename(path))[0]
+
+    def _call_lifecycle(self, mod, hook_name, api):
+        target = getattr(mod, "PLUGIN", None)
+        fn = getattr(target, hook_name, None) if target is not None else None
+        if not callable(fn):
+            fn = getattr(mod, hook_name, None)
+        if callable(fn):
+            try:
+                fn(api)
+            except Exception:
+                self._log("%s.%s 生命周期失败：%s" % (
+                    self._stem(getattr(mod, "__file__", "plugin")),
+                    hook_name, traceback.format_exc(limit=2)), "error")
+
+    def _load_file(self, path, force=False):
+        stem = self._stem(path)
+        if stem in PLUGIN_SKIP_FILES or stem.startswith("_"):
+            return None
+        old = self.modules.get(stem)
+        if old is not None and not force:
+            return old
+        if old is not None:
+            self._call_lifecycle(old, "on_unload",
+                                 PluginAPI("on_unload", {"manager": self}, manager=self,
+                                           emit=self.emit))
+        importlib.invalidate_caches()
+        mod_name = "mc_osm_plugin_%s_%d" % (stem, int(time.time() * 1000) % 1000000)
+        try:
+            spec = importlib.util.spec_from_file_location(mod_name, path)
+            if spec is None or spec.loader is None:
+                raise ImportError("无法创建模块 spec")
+            mod = importlib.util.module_from_spec(spec)
+            setattr(mod, "__plugin_file__", path)
+            setattr(mod, "__plugin_stem__", stem)
+            spec.loader.exec_module(mod)
+            meta = {
+                "id": str(getattr(mod, "PLUGIN_ID", stem) or stem),
+                "stem": stem,
+                "name": str(getattr(mod, "PLUGIN_NAME", stem) or stem),
+                "author": str(getattr(mod, "PLUGIN_AUTHOR", "unknown") or "unknown"),
+                "version": str(getattr(mod, "PLUGIN_VERSION", "0.0.0") or "0.0.0"),
+                "description": str(getattr(mod, "PLUGIN_DESCRIPTION", "") or ""),
+                "api_version": str(getattr(mod, "PLUGIN_API_VERSION", PLUGIN_API_VERSION)),
+                "stages": tuple(getattr(mod, "PLUGIN_STAGES", ()) or ()),
+                "file": os.path.basename(path),
+                "path": path,
+            }
+            self.modules[stem] = mod
+            self.metadata[stem] = meta
+            self.errors.pop(stem, None)
+            self.file_state[stem] = os.path.getmtime(path)
+            self._log("已加载 %s v%s（%s）" % (meta["name"], meta["version"], stem))
+            self._call_lifecycle(mod, "on_load",
+                                 PluginAPI("on_load", {"manager": self}, manager=self,
+                                           emit=self.emit))
+            return mod
+        except Exception:
+            self.errors[stem] = traceback.format_exc(limit=4)
+            self._log("加载失败 %s：%s" % (stem, traceback.format_exc(limit=2)), "error")
+            return None
+
+    def scan(self, force=False):
+        """扫描插件目录；mtime 变化的文件自动 reload，删除的文件自动卸载。"""
+        with self.lock:
+            try:
+                files = [os.path.join(self.plugin_dir, fn)
+                         for fn in sorted(os.listdir(self.plugin_dir))
+                         if fn.endswith(".py") and fn not in PLUGIN_SKIP_FILES
+                         and not fn.startswith("_")]
+            except Exception:
+                files = []
+            seen = set()
+            for path in files:
+                stem = self._stem(path)
+                seen.add(stem)
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    continue
+                if (force or stem not in self.modules
+                        or self.file_state.get(stem) != mtime):
+                    self._load_file(path, force=force)
+            for stem in list(self.modules):
+                if stem not in seen:
+                    old = self.modules.pop(stem, None)
+                    if old is not None:
+                        self._call_lifecycle(old, "on_unload",
+                                             PluginAPI("on_unload", {"manager": self},
+                                                       manager=self, emit=self.emit))
+                    self.metadata.pop(stem, None)
+                    self.file_state.pop(stem, None)
+                    self._log("已卸载被删除的插件 %s" % stem, "warn")
+            return dict(self.modules)
+
+    def reload(self):
+        """下载/覆盖插件后调用，强制重新导入所有文件。"""
+        return self.scan(force=True)
+
+    def reload_plugin(self, name):
+        """只重载一个插件；name 可以是文件名 stem 或 PLUGIN_ID。"""
+        target = None
+        for stem, meta in self.metadata.items():
+            if name in (stem, meta.get("id")):
+                target = meta.get("path")
+                break
+        if target:
+            return self._load_file(target, force=True)
+        return None
+
+    def _key(self, name):
+        text = str(name or "")
+        if text.endswith(".py"):
+            text = text[:-3]
+        return text
+
+    def is_enabled(self, name, module=None):
+        if self.enabled is None:
+            return True
+        key = self._key(name)
+        if key in self.enabled:
+            return True
+        if module is not None:
+            pid = str(getattr(module, "PLUGIN_ID", "") or "")
+            if pid and pid in self.enabled:
+                return True
+        return False
+
+    def set_enabled(self, name, enabled=True):
+        key = self._key(name)
+        if self.enabled is None:
+            self.enabled = set(self.metadata.keys())
+            for meta in self.metadata.values():
+                self.enabled.add(meta.get("id"))
+        if enabled:
+            self.enabled.add(key)
+            module = self.modules.get(key)
+            if module is not None:
+                self.enabled.add(str(getattr(module, "PLUGIN_ID", key)))
+        else:
+            self.enabled.discard(key)
+            module = self.modules.get(key)
+            if module is not None:
+                self.enabled.discard(str(getattr(module, "PLUGIN_ID", key)))
+        return self.enabled
+
+    def enabled_ids(self):
+        if self.enabled is None:
+            return [m.get("id", s) for s, m in self.metadata.items()]
+        return sorted(self.enabled)
+
+    def list_plugins(self):
+        out = []
+        for stem, meta in sorted(self.metadata.items()):
+            out.append({
+                "id": meta.get("id", stem), "stem": stem,
+                "name": meta.get("name", stem), "author": meta.get("author", ""),
+                "version": meta.get("version", ""), "description": meta.get("description", ""),
+                "file": meta.get("file", stem + ".py"),
+                "enabled": self.is_enabled(stem, self.modules.get(stem)),
+                "error": self.errors.get(stem),
+            })
+        return out
+
+    def run_plugins(self, stage, api_context=None):
+        """
+        在所有已启用插件上触发一个阶段；单个插件失败只记录红字日志。
+
+        返回 PluginAPI。调用方可以从返回值的 .extras 取回插件新增/修改后的
+        extras，从而兼容插件替换字典的情况。
+        """
+        stage = str(stage)
+        if stage not in PLUGIN_STAGES:
+            self._log("未知阶段 %s，按自定义阶段继续执行" % stage, "warn")
+        api = api_context if isinstance(api_context, PluginAPI) else PluginAPI(
+            stage, api_context or {}, manager=self, emit=self.emit)
+        api.stage = stage
+        api.manager = self
+        self.last_ran = []
+        for stem, mod in list(self.modules.items()):
+            if not self.is_enabled(stem, mod):
+                continue
+            allowed = getattr(mod, "PLUGIN_STAGES", ())
+            if allowed and stage not in tuple(allowed):
+                continue
+            target = getattr(mod, "PLUGIN", None)
+            try:
+                if target is not None and callable(getattr(target, "run", None)):
+                    result = target.run(api)
+                elif callable(getattr(mod, "run", None)):
+                    result = mod.run(api)
+                elif (callable(getattr(mod, "generate", None))
+                      and stage in ("after_buildings", "before_write")):
+                    # 旧版插件兼容：generate(extras, H, proj)
+                    result = mod.generate(api.extras, api.H, api.proj)
+                else:
+                    continue
+                if isinstance(result, dict):
+                    if "extras" in result:
+                        api.extras = result["extras"]
+                    elif result and all(isinstance(k, (tuple, list)) for k in result):
+                        api.extras = result
+                self.last_ran.append(stem)
+            except Exception:
+                self.errors[stem] = traceback.format_exc(limit=4)
+                self._log("%s 在 %s 阶段失败（已隔离，主流程继续）：\n%s" % (
+                    stem, stage, traceback.format_exc(limit=3)), "error")
+        if self.last_ran:
+            self._log("阶段 %s 完成：%d 个插件" % (stage, len(self.last_ran)))
+        return api
+
+
+def _plugin_buildings(items, proj, H):
+    """把建筑条目压缩成插件可读的摘要（投影后的轮廓、屋顶高度、名称）。"""
+    out = []
+    for idx, b in enumerate(items or []):
+        try:
+            pts = [proj(lon, lat) for lon, lat in b.get("ring", [])]
+        except Exception:
+            pts = []
+        if not pts:
+            continue
+        xs = [int(x) for x, _z in pts]
+        zs = [int(z) for _x, z in pts]
+        xs = [x for x in xs if 0 <= x < MAP_W]
+        zs = [z for z in zs if 0 <= z < MAP_W]
+        if not xs or not zs:
+            continue
+        base = max(int(H[z][x]) for z in set(zs) for x in set(xs)
+                   if 0 <= x < MAP_W and 0 <= z < MAP_W)
+        out.append({
+            "index": idx,
+            "name": str(b.get("name") or ""),
+            "type": str(b.get("type") or "building"),
+            "levels": int(b.get("levels", 1) or 1),
+            "height": int(b.get("h", LEVEL_HEIGHT) or LEVEL_HEIGHT),
+            "base": base,
+            "roof_y": base + int(b.get("h", LEVEL_HEIGHT) or LEVEL_HEIGHT),
+            "center": (sum(xs) // len(xs), sum(zs) // len(zs)),
+            "min_x": min(xs), "max_x": max(xs),
+            "min_z": min(zs), "max_z": max(zs),
+            "ring": pts,
+        })
+    return out
+
+
 def _chunk_entity_indices(width, H=None):
     """把方块实体和轻量实体按区块分桶，流式写盘时按需取。"""
     ent_by_chunk = {}
@@ -6429,6 +6865,13 @@ def _chunk_entity_indices(width, H=None):
                      for t in msgs4], T_STR)),
                 back_text=Cmp(messages=Lst(
                     [Str(json.dumps({"text": ""})) for _ in range(4)], T_STR))))
+            continue
+        if info.get("loot_table"):
+            # 插件可以用原版战利品表生成随机战利品；Items 为空时由 MC 开箱时滚动。
+            ent_by_chunk.setdefault((ex >> 4, ez >> 4), []).append(Cmp(
+                id=Str("minecraft:chest"), x=I(ex), y=I(ey), z=I(ez),
+                LootTable=Str(str(info["loot_table"])),
+                LootTableSeed=L(int(info.get("loot_seed", 0) or 0))))
             continue
         item_list = []
         for (slot, name, cnt) in info.get("items", []):
@@ -6559,7 +7002,8 @@ def generate_world(bbox, save_path, status_callback,
                    proxy=None, backup_on=True, biome_on=True,
                    streaming=None, datapack_on=True, create_on=True,
                    landuse_detail_on=True, seam_smooth_on=True,
-                   stream_batch_chunks=128):
+                   stream_batch_chunks=128, plugins_enabled=(),
+                   plugin_dir=None):
     """
     生成一个完整的 Minecraft Java 版存档。
 
@@ -6627,6 +7071,11 @@ def generate_world(bbox, save_path, status_callback,
         是否生成农田小麦、森林密植树、住宅灌木。
     seam_smooth_on : bool
         FIT_EXISTING 时是否做线性接缝插值 + 坡度限制。
+    plugins_enabled : list | tuple | None
+        启用的插件 ID / 文件名（不带 .py）。默认 () 全部关闭；None 表示全部启用。
+    plugin_dir : str
+        插件目录，默认是 core.py 同级的 plugins/。GUI 打包后应传 exe 同级的
+        plugins/，否则 PyInstaller 单文件模式会去 _MEIPASS 临时目录找插件。
 
     返回
     ----
@@ -6718,6 +7167,17 @@ def generate_world(bbox, save_path, status_callback,
             _emit(emit, "[i] 地图 %d x %d 方块，实际写入 %d x %d（补齐到 16 的倍数）" % (
                 size, size, width, width))
 
+            plugin_manager = PluginManager(plugin_dir=plugin_dir,
+                                           enabled=plugins_enabled, emit=emit)
+            _emit(emit, "[i] 插件目录：%s（已启用 %d 个）" % (
+                plugin_manager.plugin_dir, len(plugin_manager.enabled_ids())))
+            plugin_manager.run_plugins("before_terrain", {
+                "bbox": (south, west, north, east), "size": size, "width": width,
+                "H": None, "extras": None, "proj": None, "roads": [],
+                "road_cells": set(), "buildings": [], "block_entities": BLOCK_ENTITIES,
+                "seed": SEED, "meta": {"world_name": level_name},
+            })
+
             # ---------- 1. 地形 ----------
             parent = os.path.dirname(world_dir.rstrip(os.sep)) or "."
             os.makedirs(parent, exist_ok=True)
@@ -6781,6 +7241,12 @@ def generate_world(bbox, save_path, status_callback,
             else:
                 globals()["SEA_LEVEL"] = sea_now
             build_surface(H)
+            plugin_manager.run_plugins("after_terrain", {
+                "bbox": (south, west, north, east), "size": size, "width": width,
+                "H": H, "extras": None, "proj": None, "roads": [],
+                "road_cells": set(), "buildings": [], "block_entities": BLOCK_ENTITIES,
+                "seed": SEED, "meta": {"world_name": level_name},
+            })
             _emit(emit, "[+] 生态群系：%s（纬度 %.2f°，DEM %s，海拔 %.0f ~ %.0f m）" % (
                 "开启" if BIOME_ON else "关闭", REGION_LAT,
                 "真实" if is_dem else "灰度估算",
@@ -6823,6 +7289,9 @@ def generate_world(bbox, save_path, status_callback,
             proj = None
             traffic_stats = {"intersections": 0, "lights": 0, "rails": 0, "minecarts": 0}
             binfo = {"windows": 0, "roofs": 0, "floors": 0, "stairs": 0, "used": 0}
+            plugin_buildings = []
+            plugin_roads = []
+            plugin_results = []
             if local_osm_path or custom_geojson_path or (use_osm and OSM_ENABLED):
                 if local_osm_path:
                     _emit(emit, "[>] 使用本地 OSM：%s" % local_osm_path)
@@ -6859,6 +7328,7 @@ def generate_world(bbox, save_path, status_callback,
                         1.0 / proj.blocks_per_meter, (south + north) / 2.0))
 
                     items = parse_buildings(elements)
+                    plugin_buildings = _plugin_buildings(items, proj, H)
                     occupied = set()
                     for b in items:
                         bp = [proj(lon, lat) for lon, lat in b["ring"]]
@@ -6891,6 +7361,19 @@ def generate_world(bbox, save_path, status_callback,
                                         sum(1 for v in ZONE.values() if v == "farmland"),
                                         sum(1 for v in ZONE.values() if v == "residential")))
                     roads = parse_roads(elements)
+                    plugin_roads = []
+                    for r in roads:
+                        try:
+                            line = [proj(lon, lat) for lon, lat in r.get("line", [])]
+                        except Exception:
+                            line = []
+                        if line:
+                            plugin_roads.append({
+                                "kind": r.get("kind", ""),
+                                "name": r.get("name", ""),
+                                "width": r.get("width", 1),
+                                "line": line,
+                            })
                     road_keys = apply_roads(ground, H, roads, proj, emit,
                                             limit=width, skip=wet_cells)
                     road_cells = len(road_keys)
@@ -6953,21 +7436,31 @@ def generate_world(bbox, save_path, status_callback,
             else:
                 _emit(emit, "[i] 已关闭 OSM，生纯地形")
 
-            # ---------- 2.5 插件钩子：地形完成、写区块之前 ----------
-            plugin_mods = load_plugins(emit=emit)
-            plugin_results = []
-            for mod in plugin_mods:
-                try:
-                    ret = mod.generate(extras, H, proj)
-                    if isinstance(ret, dict):
-                        extras = ret
-                    plugin_results.append(getattr(mod, "__name__", "plugin"))
-                except Exception as exc:
-                    _emit(emit, "[!] 插件 %s 执行失败：%s" % (
-                        getattr(mod, "__name__", "plugin"), type(exc).__name__))
-                    warnings.append("插件执行失败：%s" % getattr(mod, "__name__", "plugin"))
-            if plugin_mods:
-                _emit(emit, "[+] 插件钩子执行完成：%d 个" % len(plugin_mods))
+            # ---------- 2.2 插件生命周期：建筑完成（纯地形也会触发） ----------
+            plugin_api = plugin_manager.run_plugins("after_buildings", {
+                "bbox": (south, west, north, east), "size": size, "width": width,
+                "H": H, "extras": extras, "proj": proj, "roads": plugin_roads,
+                "road_cells": set(road_keys) if "road_keys" in locals() else set(),
+                "buildings": plugin_buildings, "block_entities": BLOCK_ENTITIES,
+                "seed": SEED, "meta": {"world_name": level_name},
+            })
+            extras = plugin_api.extras if plugin_api.extras is not None else extras
+            plugin_results.extend(plugin_manager.last_ran)
+
+            # ---------- 2.5 插件生命周期：全部地形/建筑完成、写区块之前 ----------
+            plugin_api = plugin_manager.run_plugins("before_write", {
+                "bbox": (south, west, north, east), "size": size, "width": width,
+                "H": H, "extras": extras, "proj": proj, "roads": plugin_roads,
+                "road_cells": set(road_keys) if "road_keys" in locals() else set(),
+                "buildings": plugin_buildings, "block_entities": BLOCK_ENTITIES,
+                "seed": SEED, "meta": {"world_name": level_name},
+            })
+            extras = plugin_api.extras if plugin_api.extras is not None else extras
+            plugin_results.extend(plugin_manager.last_ran)
+            if plugin_results:
+                _emit(emit, "[+] 插件生命周期执行完成：%d 次调用" % len(plugin_results))
+            for _stem, _err in list(plugin_manager.errors.items()):
+                warnings.append("插件失败：%s" % _stem)
 
             progress_preview(force=True)
 
@@ -7019,6 +7512,12 @@ def generate_world(bbox, save_path, status_callback,
                                  for t in msgs4], T_STR)),
                             back_text=Cmp(messages=Lst(
                                 [Str(json.dumps({"text": ""})) for _ in range(4)], T_STR))))
+                        continue
+                    if info.get("loot_table"):
+                        ent_by_chunk.setdefault((ex >> 4, ez >> 4), []).append(Cmp(
+                            id=Str("minecraft:chest"), x=I(ex), y=I(ey), z=I(ez),
+                            LootTable=Str(str(info["loot_table"])),
+                            LootTableSeed=L(int(info.get("loot_seed", 0) or 0))))
                         continue
                     item_list = []
                     for (slot, name, cnt) in info.get("items", []):
@@ -7194,7 +7693,7 @@ def generate_world(bbox, save_path, status_callback,
                 "local_osm": local_osm_path,
                 "palette": palette_path,
                 "traffic": traffic_stats,
-                "plugins": plugin_results,
+                "plugins": sorted(set(plugin_results)),
                 "workers": MAX_WORKERS,
                 "progress_preview": progress_preview_path,
                 "proxy": proxy or "",
@@ -7228,4 +7727,5 @@ __all__ = ["generate_world", "verify_world", "export_zip", "read_dem",
            "restore_backup", "export_to_structure_nbt", "export_to_obj",
            "export_to_sponge_schem", "export_to_schematic", "export_datapack",
            "stream_write_world", "smooth_fit_seams", "apply_landuse_details",
-           "ChunkSpool", "SurfGrid", "ZoneGrid", "region_file", "region_files"]
+           "ChunkSpool", "SurfGrid", "ZoneGrid", "region_file", "region_files",
+           "PluginManager", "PluginAPI", "PLUGIN_API_VERSION", "PLUGIN_STAGES", "BID_SLIME"]

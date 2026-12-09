@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "repo": "MC-OSM-Plugins",
+  "updated": "2026-12-10",
+  "description": "MC-OSM-Generator 官方插件索引。每个条目对应 plugins/ 下的一个 .py 文件，download_url 必须是可直接下载的 raw 文件。",
+  "plugins": [
+    {
+      "id": "star_mapper",
+      "name": "星空测绘师",
+      "author": "MC-OSM-Generator",
+      "version": "1.0.0",
+      "category": "装饰",
+      "description": "读取当前地图经纬度，在 Y=300 的高空生成稳定的海晶灯星座，作为城市夜空地标。",
+      "file": "plugins/star_mapper.py",
+      "download_url": "https://raw.githubusercontent.com/cyrus8765/MC-OSM-Plugins/main/plugins/star_mapper.py",
+      "homepage": "https://github.com/cyrus8765/MC-OSM-Plugins",
+      "api_version": "1.0",
+      "stages": [
+        "after_buildings"
+      ],
+      "tags": [
+        "sky",
+        "constellation",
+        "decoration",
+        "sea_lantern"
+      ],
+      "sha256": "88605d03f7c4ea2a40a0c8dad6f9f53a0f98f0e237f9dab048f7fa35f6aa57fc",
+      "min_app_version": "1.9.0",
+      "updated": "2026-12-10"
+    },
+    {
+      "id": "parkour_generator",
+      "name": "街道跑酷生成器",
+      "author": "MC-OSM-Generator",
+      "version": "1.0.0",
+      "category": "玩法",
+      "description": "沿 OSM 街道上空生成悬浮粘液块跑酷路线，并在沿途放置海晶灯 checkpoint，最多 700 块。",
+      "file": "plugins/parkour_generator.py",
+      "download_url": "https://raw.githubusercontent.com/cyrus8765/MC-OSM-Plugins/main/plugins/parkour_generator.py",
+      "homepage": "https://github.com/cyrus8765/MC-OSM-Plugins",
+      "api_version": "1.0",
+      "stages": [
+        "after_buildings"
+      ],
+      "tags": [
+        "parkour",
+        "road",
+        "slime",
+        "gameplay"
+      ],
+      "sha256": "e586fa529f27ddc1d7ef94fd42dfea6110258d656d05cd558a85b06a59fd9b68",
+      "min_app_version": "1.9.0",
+      "updated": "2026-12-10"
+    },
+    {
+      "id": "battle_royale",
+      "name": "楼顶大逃杀",
+      "author": "MC-OSM-Generator",
+      "version": "1.0.0",
+      "category": "玩法",
+      "description": "在全城最高楼顶生成信标，并在随机楼顶放置带原版战利品表的箱子，适合大逃杀和城市探索。",
+      "file": "plugins/battle_royale.py",
+      "download_url": "https://raw.githubusercontent.com/cyrus8765/MC-OSM-Plugins/main/plugins/battle_royale.py",
+      "homepage": "https://github.com/cyrus8765/MC-OSM-Plugins",
+      "api_version": "1.0",
+      "stages": [
+        "after_buildings"
+      ],
+      "tags": [
+        "battle_royale",
+        "beacon",
+        "loot",
+        "gameplay"
+      ],
+      "sha256": "2c5afe27b945cfb0f6b2a46d69fdd0765afbc0a1616089a60bd4d1b48e5b8399",
+      "min_app_version": "1.9.0",
+      "updated": "2026-12-10"
+    }
+  ]
+}

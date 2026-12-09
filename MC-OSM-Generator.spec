@@ -34,6 +34,7 @@ datas = []
 datas += collect_data_files("customtkinter")
 datas += [
     (os.path.join(ROOT, "plugins"), "plugins"),
+    (os.path.join(ROOT, "plugins.json"), "."),
     (os.path.join(ROOT, "demo"), "demo"),
     (os.path.join(ROOT, "assets"), "assets"),
     (os.path.join(ROOT, "requirements.txt"), "."),

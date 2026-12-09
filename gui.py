@@ -20,6 +20,7 @@ gui.py —— MC-OSM-Generator 桌面客户端（HUD 重构版 / CustomTkinter�
 """
 
 import gc
+import hashlib
 import json
 import math
 import os
@@ -80,10 +81,20 @@ CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 QUEUE_PATH = os.path.join(APP_DIR, "task_queue.json")
 CRASH_LOG = os.path.join(APP_DIR, "crash_log.txt")
 
+# 插件市场：插件装到 exe / 项目同级的 plugins/，索引缓存也在同级，
+# 这样 PyInstaller 单文件模式不会把插件写进 _MEIPASS 临时目录。
+PLUGIN_DIR = os.path.join(APP_DIR, "plugins")
+PLUGIN_INDEX_CACHE = os.path.join(APP_DIR, "plugins.json")
+PLUGIN_INDEX_BUNDLED = os.path.join(BUNDLE_DIR, "plugins.json")
+PLUGIN_INDEX_URL = "https://raw.githubusercontent.com/cyrus8765/MC-OSM-Plugins/main/plugins.json"
+PLUGIN_REPO_URL = "https://github.com/cyrus8765/MC-OSM-Plugins"
+PLUGIN_INDEX_TIMEOUT = 8
+PLUGIN_MAX_BYTES = 2 * 1024 * 1024
+
 GITHUB_URL = "https://github.com/cyrus8765/MC-OSM-Generator"
 PROJECT_NAME = "MC-OSM-Generator"
-VERSION = "v1.8 · STREAM"
-CURRENT_VERSION = "1.8.0"
+VERSION = "v1.9 · PLUGIN MARKET"
+CURRENT_VERSION = "1.9.0"
 RELEASE_API = "https://api.github.com/repos/cyrus8765/MC-OSM-Generator/releases/latest"
 
 BG = "#0b0f17"
@@ -177,6 +188,7 @@ def default_config():
         "sftp_key": "",
         "sftp_remote_dir": "/root/server/world",
         "sftp_auto": False,
+        "enabled_plugins": [],
     }
 
 
@@ -474,9 +486,17 @@ class App(ctk.CTk):
         self._voice_done = False
         self.last_world_dir = ""
         self.last_cfg = None
+        self.enabled_plugins = set(self.cfg.get("enabled_plugins") or [])
+        self.plugin_index = []
+        self.plugin_index_source = "本地"
+        self.plugin_downloading = set()
+        self.plugin_manager = None
+        self._market_loading = False
+        self._market_last_error = ""
 
         self._build_layout()
         self._load_into_ui()
+        self._init_plugin_manager()
         self._bind_shortcuts()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -660,12 +680,13 @@ class App(ctk.CTk):
             corner_radius=12, border_width=1, border_color="#1e2b3d",
         )
         self.tabs.grid(row=2, column=0, sticky="nsew", padx=14, pady=6)
-        for name in ("基础配置", "高级生成", "网络", "关于"):
+        for name in ("基础配置", "高级生成", "网络", "插件市场", "关于"):
             self.tabs.add(name)
 
         self._build_tab_basic(self.tabs.tab("基础配置"))
         self._build_tab_advanced(self.tabs.tab("高级生成"))
         self._build_tab_network(self.tabs.tab("网络"))
+        self._build_tab_plugins(self.tabs.tab("插件市场"))
         self._build_tab_about(self.tabs.tab("关于"))
 
         foot = ctk.CTkFrame(left, fg_color="transparent")
@@ -1536,6 +1557,482 @@ class App(ctk.CTk):
         except Exception as exc:
             messagebox.showwarning("打不开", "无法打开：\n%s" % exc)
 
+    # ------------------------------------------------------------ 插件市场
+
+    def _init_plugin_manager(self):
+        """在主线程初始化插件管理器；扫描异常不会拖垮主窗口。"""
+        if self.plugin_manager is not None:
+            return
+        try:
+            os.makedirs(PLUGIN_DIR, exist_ok=True)
+        except Exception as exc:
+            self._append_log("[!] 无法创建插件目录：%s\n" % exc)
+        enabled = self.cfg.get("enabled_plugins")
+        if enabled is not None:
+            enabled = [str(v) for v in enabled]
+        try:
+            self.plugin_manager = core.PluginManager(
+                plugin_dir=PLUGIN_DIR, enabled=enabled,
+                emit=lambda msg: self.log_queue.put(str(msg) + "\n"))
+        except Exception:
+            self.plugin_manager = None
+            self._append_log("[x] 插件管理器初始化失败：\n%s\n" % traceback.format_exc())
+        if enabled is not None:
+            self.enabled_plugins = set(enabled)
+
+    def _build_tab_plugins(self, tab):
+        outer = ctk.CTkFrame(tab, fg_color="transparent")
+        outer.pack(fill="both", expand=True, padx=4, pady=4)
+        outer.grid_columnconfigure(0, weight=1)
+        outer.grid_rowconfigure(4, weight=1)
+
+        head = ctk.CTkFrame(outer, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", pady=(2, 4))
+        head.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(head, text="插件市场", anchor="w",
+                     font=("Microsoft YaHei UI", 16, "bold"),
+                     text_color=CYAN).grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(head, text="GitHub", width=58, height=26,
+                      fg_color=CARD, hover_color="#1b2836", border_width=1,
+                      border_color="#233043", text_color=DIM,
+                      font=("Microsoft YaHei UI", 9),
+                      command=lambda: webbrowser.open(PLUGIN_REPO_URL)
+                      ).grid(row=0, column=1, sticky="e")
+
+        self.market_search_var = tk.StringVar()
+        search = ctk.CTkEntry(outer, textvariable=self.market_search_var,
+                              placeholder_text="搜索插件名 / 作者 / 描述…",
+                              height=32, fg_color=CARD, border_color="#233043",
+                              text_color=TEXT, corner_radius=8)
+        search.grid(row=1, column=0, sticky="ew", pady=(0, 5))
+
+        filter_row = ctk.CTkFrame(outer, fg_color="transparent")
+        filter_row.grid(row=2, column=0, sticky="ew", pady=(0, 4))
+        filter_row.grid_columnconfigure(0, weight=1)
+        self.market_filter_var = tk.StringVar(value="全部")
+        self.market_filter = ctk.CTkOptionMenu(
+            filter_row, values=["全部", "已安装", "未安装"],
+            variable=self.market_filter_var, width=100, height=30,
+            fg_color=CARD, button_color="#1b2836", button_hover_color="#233043",
+            text_color=CYAN, font=("Microsoft YaHei UI", 10),
+            command=lambda _v: self._refresh_market_cards())
+        self.market_filter.grid(row=0, column=0, sticky="w")
+        self.market_status_var = tk.StringVar(value="等待同步插件索引…")
+        ctk.CTkLabel(filter_row, textvariable=self.market_status_var, anchor="e",
+                     font=("Microsoft YaHei UI", 9), text_color=DIM
+                     ).grid(row=0, column=1, sticky="e")
+
+        self.market_scroll = ctk.CTkScrollableFrame(
+            outer, fg_color=PANEL_2, corner_radius=10,
+            border_width=1, border_color="#1e2b3d")
+        self.market_scroll.grid(row=4, column=0, sticky="nsew", pady=(2, 4))
+        self.market_scroll.grid_columnconfigure(0, weight=1)
+
+        foot = ctk.CTkFrame(outer, fg_color="transparent")
+        foot.grid(row=5, column=0, sticky="ew", pady=(2, 2))
+        foot.grid_columnconfigure(0, weight=1)
+        self.market_count_label = ctk.CTkLabel(
+            foot, text="0 个插件", anchor="w",
+            font=("Microsoft YaHei UI", 9), text_color=DIM)
+        self.market_count_label.grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(foot, text="刷新索引", width=70, height=26,
+                      fg_color=CARD, hover_color="#1b2836", border_width=1,
+                      border_color="#233043", text_color=CYAN,
+                      font=("Microsoft YaHei UI", 9),
+                      command=lambda: self._load_plugin_index_async(force=True)
+                      ).grid(row=0, column=1, padx=(4, 0))
+        ctk.CTkButton(foot, text="插件目录", width=70, height=26,
+                      fg_color=CARD, hover_color="#1b2836", border_width=1,
+                      border_color="#233043", text_color=CYAN,
+                      font=("Microsoft YaHei UI", 9),
+                      command=lambda: self._open_path(PLUGIN_DIR)
+                      ).grid(row=0, column=2, padx=(4, 0))
+
+        ToolTip(search, "支持搜索插件 ID、名称、作者和描述。")
+        self.market_search_var.trace_add(
+            "write", lambda *_args: self._refresh_market_cards())
+        self.plugin_index = self._read_local_plugin_index()
+        self.after(350, self._refresh_market_cards)
+        self.after(900, self._load_plugin_index_async)
+
+    @staticmethod
+    def _read_json_file(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fp:
+                return json.load(fp)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _write_json_file(path, data):
+        try:
+            parent = os.path.dirname(os.path.abspath(path))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fp:
+                json.dump(data, fp, ensure_ascii=False, indent=2)
+                fp.write("\n")
+            os.replace(tmp, path)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _normalize_index_payload(raw):
+        if isinstance(raw, dict):
+            raw = raw.get("plugins") or raw.get("data") or []
+        if not isinstance(raw, list):
+            return []
+        out = []
+        for item in raw:
+            if isinstance(item, dict) and item.get("id"):
+                out.append(dict(item))
+        return out
+
+    def _read_local_plugin_index(self):
+        for path in (PLUGIN_INDEX_CACHE, PLUGIN_INDEX_BUNDLED):
+            raw = self._read_json_file(path)
+            entries = self._normalize_index_payload(raw)
+            if entries:
+                self.plugin_index_source = "本地索引"
+                return entries
+        return []
+
+    def _load_plugin_index_async(self, force=False):
+        if self._market_loading:
+            return
+        if not force and self.plugin_index:
+            # 已有本地缓存也仍然尝试一次后台刷新；这里只防止重复点按钮。
+            pass
+        self._market_loading = True
+        self.market_status_var.set("正在同步云端插件索引…")
+
+        def worker():
+            entries = []
+            source = "本地"
+            error = ""
+            try:
+                if requests is not None:
+                    resp = requests.get(
+                        PLUGIN_INDEX_URL, timeout=PLUGIN_INDEX_TIMEOUT,
+                        headers={"User-Agent": "%s/%s" % (PROJECT_NAME, CURRENT_VERSION)})
+                    resp.raise_for_status()
+                    raw = resp.json()
+                else:
+                    req = urllib.request.Request(
+                        PLUGIN_INDEX_URL,
+                        headers={"User-Agent": "%s/%s" % (PROJECT_NAME, CURRENT_VERSION)})
+                    with urllib.request.urlopen(req, timeout=PLUGIN_INDEX_TIMEOUT) as resp:
+                        raw = json.loads(resp.read().decode("utf-8"))
+                entries = self._normalize_index_payload(raw)
+                if not entries:
+                    raise ValueError("plugins.json 没有有效插件条目")
+                source = "云端索引"
+                self._write_json_file(PLUGIN_INDEX_CACHE, raw)
+            except Exception as exc:
+                error = "%s: %s" % (type(exc).__name__, str(exc)[:180])
+                raw = self._read_json_file(PLUGIN_INDEX_CACHE)
+                if raw is None:
+                    raw = self._read_json_file(PLUGIN_INDEX_BUNDLED)
+                entries = self._normalize_index_payload(raw)
+                source = "本地缓存" if entries else "本地"
+            self.after(0, lambda: self._apply_plugin_index(entries, source, error))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_plugin_index(self, entries, source, error=""):
+        self._market_loading = False
+        self.plugin_index = entries or []
+        self.plugin_index_source = source
+        self._market_last_error = error
+        if self.plugin_manager is not None:
+            try:
+                self.plugin_manager.scan(force=False)
+            except Exception:
+                self._append_log("[x] 插件目录扫描失败：\n%s\n" % traceback.format_exc())
+        if error and not entries:
+            self.market_status_var.set("离线模式 · 只显示本地插件")
+        elif error:
+            self.market_status_var.set("%s · %d 个" % (source, len(entries)))
+        else:
+            self.market_status_var.set("%s · %d 个" % (source, len(entries)))
+        if error:
+            self._append_log("[!] 插件索引同步失败，已回退%s：%s\n" % (source, error))
+        self._refresh_market_cards()
+
+    def _plugin_file_name(self, entry):
+        name = os.path.basename(str(entry.get("file") or "").replace("\\", "/"))
+        if not name:
+            name = str(entry.get("id") or "plugin") + ".py"
+        if not name.lower().endswith(".py"):
+            name += ".py"
+        name = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+        return name or "plugin.py"
+
+    def _plugin_path(self, entry):
+        return os.path.join(PLUGIN_DIR, self._plugin_file_name(entry))
+
+    def _plugin_key(self, entry):
+        return os.path.splitext(self._plugin_file_name(entry))[0]
+
+    def _plugin_installed(self, entry):
+        return os.path.isfile(self._plugin_path(entry))
+
+    def _plugin_entry_enabled(self, entry):
+        if self.cfg.get("enabled_plugins") is None:
+            return True
+        pid = str(entry.get("id") or "")
+        key = self._plugin_key(entry)
+        return pid in self.enabled_plugins or key in self.enabled_plugins
+
+    def _market_entries(self):
+        entries = []
+        seen = set()
+        for raw in list(self.plugin_index or []):
+            if not isinstance(raw, dict):
+                continue
+            entry = dict(raw)
+            entry["id"] = str(entry.get("id") or self._plugin_key(entry))
+            entry["file"] = self._plugin_file_name(entry)
+            key = self._plugin_key(entry)
+            if key in seen:
+                continue
+            seen.add(key)
+            entries.append(entry)
+        # 索引里没有、但用户手工放进 plugins/ 的本地插件也要显示。
+        try:
+            for fn in sorted(os.listdir(PLUGIN_DIR)):
+                if not fn.endswith(".py") or fn == "plugin_template.py" or fn.startswith("_"):
+                    continue
+                stem = os.path.splitext(fn)[0]
+                if stem in seen:
+                    continue
+                entries.append({
+                    "id": stem, "name": stem, "author": "本地",
+                    "version": "local", "description": "本地插件文件，未在云端索引中登记。",
+                    "file": fn, "download_url": "", "category": "本地",
+                })
+                seen.add(stem)
+        except Exception:
+            pass
+        for entry in entries:
+            entry["installed"] = self._plugin_installed(entry)
+            entry["enabled"] = self._plugin_entry_enabled(entry)
+        return entries
+
+    def _refresh_market_cards(self):
+        if not hasattr(self, "market_scroll"):
+            return
+        try:
+            for child in list(self.market_scroll.winfo_children()):
+                child.destroy()
+        except Exception:
+            return
+        query = (self.market_search_var.get() if hasattr(self, "market_search_var")
+                 else "").strip().lower()
+        mode = self.market_filter_var.get() if hasattr(self, "market_filter_var") else "全部"
+        all_entries = self._market_entries()
+        shown = []
+        for entry in all_entries:
+            haystack = " ".join(str(entry.get(k, "")) for k in
+                                ("id", "name", "author", "description", "category")).lower()
+            if query and query not in haystack:
+                continue
+            if mode == "已安装" and not entry.get("installed"):
+                continue
+            if mode == "未安装" and entry.get("installed"):
+                continue
+            shown.append(entry)
+        if not shown:
+            tip = ("没有匹配的插件。" if all_entries else
+                   "还没有插件索引。点击“刷新索引”，或把 .py 放进插件目录。")
+            ctk.CTkLabel(self.market_scroll, text=tip, text_color=DIM,
+                         font=("Microsoft YaHei UI", 10)).pack(pady=24)
+        for entry in shown:
+            self._build_market_card(entry)
+        try:
+            self.market_count_label.configure(
+                text="%d / %d 个插件 · %s" % (len(shown), len(all_entries),
+                                              self.plugin_index_source))
+        except Exception:
+            pass
+
+    def _build_market_card(self, entry):
+        card = ctk.CTkFrame(self.market_scroll, fg_color=CARD, corner_radius=10,
+                            border_width=1, border_color="#1e2b3d")
+        card.pack(fill="x", padx=2, pady=4)
+        card.grid_columnconfigure(0, weight=1)
+        card.grid_columnconfigure(1, weight=0)
+
+        info = ctk.CTkFrame(card, fg_color="transparent")
+        info.grid(row=0, column=0, sticky="nsew", padx=(10, 4), pady=8)
+        info.grid_columnconfigure(0, weight=1)
+        title = "%s  ·  v%s" % (entry.get("name") or entry.get("id"),
+                                entry.get("version") or "?")
+        ctk.CTkLabel(info, text=title, anchor="w",
+                     font=("Microsoft YaHei UI", 11, "bold"),
+                     text_color=TEXT).grid(row=0, column=0, sticky="w")
+        meta = "by %s  ·  %s" % (entry.get("author") or "unknown",
+                                 entry.get("category") or "其他")
+        ctk.CTkLabel(info, text=meta, anchor="w",
+                     font=("Microsoft YaHei UI", 9), text_color=DIM
+                     ).grid(row=1, column=0, sticky="w", pady=(1, 2))
+        desc = str(entry.get("description") or "").strip()
+        if len(desc) > 120:
+            desc = desc[:117] + "…"
+        ctk.CTkLabel(info, text=desc or "（暂无描述）", anchor="w", justify="left",
+                     wraplength=215, font=("Microsoft YaHei UI", 9),
+                     text_color=DIM).grid(row=2, column=0, sticky="w")
+
+        action = ctk.CTkFrame(card, fg_color="transparent")
+        action.grid(row=0, column=1, sticky="e", padx=(2, 8), pady=8)
+        if entry.get("installed"):
+            var = tk.BooleanVar(value=bool(entry.get("enabled")))
+            switch = ctk.CTkSwitch(
+                action, text="启用", variable=var, width=76, height=26,
+                progress_color=CYAN, text_color=TEXT,
+                font=("Microsoft YaHei UI", 9))
+            switch.configure(command=lambda e=entry, v=var: self._on_market_toggle(e, v))
+            switch.grid(row=0, column=0, sticky="e")
+            if self.plugin_manager is not None:
+                err = self.plugin_manager.errors.get(self._plugin_key(entry))
+                if err:
+                    ctk.CTkLabel(action, text="加载失败", text_color="#ff7a7a",
+                                 font=("Microsoft YaHei UI", 8)
+                                 ).grid(row=1, column=0, sticky="e", pady=(2, 0))
+        else:
+            key = self._plugin_key(entry)
+            busy = key in self.plugin_downloading
+            btn = ctk.CTkButton(
+                action, text="下载中…" if busy else "下载", width=64, height=28,
+                fg_color=CYAN if not busy else "#2a3a50",
+                hover_color="#67f2ff", text_color="#031018",
+                font=("Microsoft YaHei UI", 9, "bold"),
+                state="disabled" if busy else "normal",
+                command=lambda e=entry: self._download_plugin(e))
+            btn.grid(row=0, column=0, sticky="e")
+
+    def _persist_plugin_state(self):
+        try:
+            cfg = self._collect()
+        except Exception:
+            cfg = dict(self.cfg)
+        cfg["enabled_plugins"] = sorted(self.enabled_plugins)
+        self.cfg.update(cfg)
+        if not self.cfgm.save(self.cfg):
+            self._append_log("[!] 插件开关已生效，但 config.json 写入失败。\n")
+
+    def _on_market_toggle(self, entry, variable):
+        key = self._plugin_key(entry)
+        pid = str(entry.get("id") or key)
+        enabled = bool(variable.get())
+        if enabled:
+            self.enabled_plugins.add(pid)
+            self.enabled_plugins.add(key)
+        else:
+            self.enabled_plugins.discard(pid)
+            self.enabled_plugins.discard(key)
+        if self.plugin_manager is not None:
+            self.plugin_manager.set_enabled(key, enabled)
+            self.plugin_manager.set_enabled(pid, enabled)
+        self._persist_plugin_state()
+        self._append_log("[+] 插件 %s：%s\n" % (
+            entry.get("name") or key, "已启用" if enabled else "已关闭"))
+        self.after(80, self._refresh_market_cards)
+
+    def _http_get_bytes(self, url):
+        if requests is not None:
+            resp = requests.get(url, timeout=20,
+                                headers={"User-Agent": "%s/%s" % (
+                                    PROJECT_NAME, CURRENT_VERSION)})
+            resp.raise_for_status()
+            data = resp.content
+        else:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "%s/%s" % (PROJECT_NAME, CURRENT_VERSION)})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = resp.read(PLUGIN_MAX_BYTES + 1)
+        if not data:
+            raise RuntimeError("下载内容为空")
+        if len(data) > PLUGIN_MAX_BYTES:
+            raise RuntimeError("插件文件超过 2 MB 安全上限")
+        return data
+
+    def _download_plugin(self, entry):
+        key = self._plugin_key(entry)
+        if key in self.plugin_downloading:
+            return
+        if self._plugin_installed(entry):
+            self._refresh_market_cards()
+            return
+        url = str(entry.get("download_url") or "").strip()
+        if not url:
+            messagebox.showwarning(
+                "没有下载地址",
+                "这个插件索引没有 download_url。\n请把 .py 手动放进：\n%s" % PLUGIN_DIR)
+            return
+        self.plugin_downloading.add(key)
+        self._append_log("[>] 下载插件 %s…\n" % (entry.get("name") or key))
+        self._refresh_market_cards()
+
+        def worker():
+            dest = self._plugin_path(entry)
+            tmp = dest + ".part"
+            try:
+                os.makedirs(PLUGIN_DIR, exist_ok=True)
+                data = self._http_get_bytes(url)
+                expected = str(entry.get("sha256") or "").strip().lower()
+                if expected:
+                    actual = hashlib.sha256(data).hexdigest().lower()
+                    if actual != expected:
+                        raise RuntimeError("SHA256 校验失败：期望 %s，实际 %s" % (
+                            expected[:16], actual[:16]))
+                text = data.decode("utf-8-sig")
+                compile(text, dest, "exec")
+                with open(tmp, "wb") as fp:
+                    fp.write(data)
+                os.replace(tmp, dest)
+            except Exception as exc:
+                try:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                except OSError:
+                    pass
+                self.after(0, lambda e=exc: self._finish_plugin_download(entry, dest, e))
+                return
+            self.after(0, lambda: self._finish_plugin_download(entry, dest, None))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_plugin_download(self, entry, path, error=None):
+        key = self._plugin_key(entry)
+        self.plugin_downloading.discard(key)
+        if error is not None:
+            self._append_log("[x] 插件下载失败 %s：%s\n" % (
+                entry.get("name") or key, error))
+            messagebox.showerror("插件下载失败", "%s\n\n%s" % (
+                entry.get("name") or key, str(error)[:300]))
+            self._refresh_market_cards()
+            return
+        if self.plugin_manager is not None:
+            try:
+                self.plugin_manager.reload()
+            except Exception:
+                self._append_log("[x] 插件热加载失败：\n%s\n" % traceback.format_exc())
+        pid = str(entry.get("id") or key)
+        self.enabled_plugins.add(pid)
+        self.enabled_plugins.add(key)
+        if self.plugin_manager is not None:
+            self.plugin_manager.set_enabled(key, True)
+            self.plugin_manager.set_enabled(pid, True)
+        self._persist_plugin_state()
+        self._append_log("[+] 插件下载完成并已启用：%s（%s）\n" % (
+            entry.get("name") or key, path))
+        self._refresh_market_cards()
+        messagebox.showinfo("插件已安装", "%s 已下载到：\n%s\n\n已自动启用，可直接生成世界。" % (
+            entry.get("name") or key, path))
+
     def _build_tab_about(self, tab):
         f = ctk.CTkFrame(tab, fg_color="transparent")
         f.pack(fill="both", expand=True, padx=6, pady=10)
@@ -1821,6 +2318,8 @@ class App(ctk.CTk):
         self.v_west.set(str(c.get("west", "8.5380")))
         self.v_north.set(str(c.get("north", "47.3760")))
         self.v_east.set(str(c.get("east", "8.5420")))
+        if hasattr(self, "enabled_plugins"):
+            self.enabled_plugins = set(c.get("enabled_plugins") or [])
 
     def _collect(self):
         return {
@@ -1852,6 +2351,7 @@ class App(ctk.CTk):
             "sftp_key": self.v_sftp_key.get().strip() if hasattr(self, "v_sftp_key") else "",
             "sftp_remote_dir": self.v_sftp_remote.get().strip() if hasattr(self, "v_sftp_remote") else "",
             "sftp_auto": bool(self.v_sftp_auto.get()) if hasattr(self, "v_sftp_auto") else False,
+            "enabled_plugins": sorted(self.enabled_plugins),
             "geojson_path": self.v_geojson.get().strip(),
             "local_osm_path": self.v_local_osm.get().strip(),
             "palette_path": self.v_palette.get().strip(),
@@ -2228,6 +2728,8 @@ class App(ctk.CTk):
             biome_on=bool(cfg.get("biome_on", True)),
             datapack_on=bool(cfg.get("datapack_on", True)),
             create_on=bool(cfg.get("create_on", True)),
+            plugins_enabled=cfg.get("enabled_plugins", sorted(self.enabled_plugins)),
+            plugin_dir=PLUGIN_DIR,
         )
 
         # ---------- 额外格式导出：生成成功后，在当前任务线程里串行执行 ----------

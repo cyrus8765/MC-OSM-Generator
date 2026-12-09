@@ -76,6 +76,17 @@
 - **纯 SFTP**：只压缩 `region/` 并通过 SFTP 上传 zip；不再执行远端 `unzip`、重启或任何接管命令。
 - **时光机**：多 region 时按每个 `r.x.z.mca` 分别保留最近 5 份备份，GUI 一键回滚。
 
+### v1.9 · PLUGIN MARKET：插件热加载与插件市场
+
+- **PluginManager**：`core.py` 内置 `PluginManager` / `PluginAPI`，用 `importlib` 动态加载 `plugins/*.py`；文件新增、覆盖或下载后调用 `reload()` 即可热加载，无需重启。
+- **生命周期钩子**：支持 `before_terrain` / `after_terrain` / `after_buildings` / `before_write` / `after_write` 五个阶段；插件用 `PLUGIN_STAGES` 声明监听阶段。
+- **异常沙箱**：每个插件的导入、`run(api)`、`on_load` / `on_unload` 都被 `try-except` 隔离；单个插件报错只在日志打印红色 `[x]`，主生成流程继续。
+- **插件市场**：`gui.py` 新增独立“插件市场”Tab，包含搜索框、全部/已安装/未安装筛选和 `CTkScrollableFrame` 卡片；未安装显示“下载”，已安装显示启用开关，开关实时写入 `config.json` 的 `enabled_plugins`。
+- **离线回退**：索引拉取复用 `requests`，失败自动回退 `urllib`，再失败读取本地 `plugins.json` 缓存；没有索引时直接扫描 `plugins/` 显示本地插件。
+- **安全下载**：下载在子线程执行，2 MB 上限、UTF-8 语法编译检查、SHA256 校验可选；下载成功后原子替换并热加载。
+- **官方插件**：`star_mapper.py`（经纬度星空）、`parkour_generator.py`（街道粘液块跑酷）、`battle_royale.py`（楼顶信标 + 战利品箱）；`plugin_template.py` 提供第三方模板，不会被自动加载。
+- **云端索引**：独立仓库 <https://github.com/cyrus8765/MC-OSM-Plugins> 提供 `plugins.json` 与官方插件 raw 下载地址；桌面版把索引一起打包，断网也能看到内置条目。
+
 ### 界面
 
 Streamlit 网页版：
@@ -135,7 +146,7 @@ Data Console（iPhone 尺寸实机截图，Inspector + 比例尺 + 导出）：
 
 | 文件 | 职责 |
 | --- | --- |
-| `core.py` | 7,200+ 行内核：投影、栅格化、建筑 / 道路 / 水系 / 桥 / 地铁 / 植被、NBT / MCA 写入、增量差异合并、本地 OSM / GeoJSON、多进程编码、红石交通、POI、palette、插件钩子、自检、灰度预览、`.schem` / `.nbt` / `.obj` 导出、流式 region 写盘、DataPack、Create 工厂 |
+| `core.py` | 7,600+ 行内核：投影、栅格化、建筑 / 道路 / 水系 / 桥 / 地铁 / 植被、NBT / MCA 写入、增量差异合并、本地 OSM / GeoJSON、多进程编码、红石交通、POI、palette、插件钩子、自检、灰度预览、`.schem` / `.nbt` / `.obj` 导出、流式 region 写盘、DataPack、Create 工厂 |
 | `gui.py` | CustomTkinter 桌面客户端：批量队列、线程 + `queue.Queue`、增量 / GeoJSON / PBF / 并发进程高级设置、动态预览、SFTP 直传、时光机回滚、配置持久化、崩溃兜底 |
 | `app.py` | Streamlit 前端：地图框选、参数面板、进度、下载 |
 | `demo/app.html` | 单文件 Data Console：Leaflet、Inspector、比例尺、Blocks JSON、CLI 指令 |
