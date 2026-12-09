@@ -7656,6 +7656,9 @@ def generate_world(bbox, save_path, status_callback,
         XML 会解析 node / way / relation，JSON 支持 Overpass 或 GeoJSON。
     palette_path : str
         自定义材质映射 JSON，例如 {"bricks": "minecraft:quartz_block"}。
+    workers : int | None
+        多进程编码数量，默认 1；max_workers 优先。建议不超过物理核心数，
+        超过核心数只会增加 IPC 与内存开销。
     max_workers : int
         本次生成的进程上限；优先于 workers，默认 1。
     progress_preview_path : str
@@ -7669,7 +7672,8 @@ def generate_world(bbox, save_path, status_callback,
     biome_on : bool
         是否按纬度 / 真实海拔强制映射雪原、热带沙漠、温带森林等群系。
     streaming : bool | None
-        None 时按地图尺寸自动选择（>=384 走流式落盘）；大图建议保持 True。
+        None 时按地图尺寸自动选择（>=384 自动流式；>512 强制流式，传 False
+        也不能关闭）。流式是内存策略，不是加速开关：它用临时磁盘换峰值内存。
     datapack_on : bool
         是否额外生成 datapacks/mc_osm_city（pack.mcmeta + 结构 + /locate 定义）。
     create_on : bool
