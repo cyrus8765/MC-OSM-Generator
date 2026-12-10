@@ -275,7 +275,7 @@ class Translator:
         try:
             req = urllib.request.Request(
                 endpoint.rstrip("/") + "/api/tags",
-                headers={"User-Agent": "MC-OSM-Generator/2.1.4"},
+                headers={"User-Agent": "MC-OSM-Generator/2.1.5"},
             )
             with urllib.request.urlopen(req, timeout=min(2.0, self.timeout)) as resp:
                 return 200 <= int(getattr(resp, "status", 200)) < 300
@@ -287,7 +287,7 @@ class Translator:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         merged = {
             "Content-Type": "application/json; charset=utf-8",
-            "User-Agent": "MC-OSM-Generator/2.1.4",
+            "User-Agent": "MC-OSM-Generator/2.1.5",
         }
         if headers:
             merged.update(dict(headers))

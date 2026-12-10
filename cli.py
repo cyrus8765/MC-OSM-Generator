@@ -24,7 +24,7 @@ import core
 BUILD_RE = re.compile(r"生成建筑\s*(\d+)\s*/\s*(\d+)")
 
 
-CURRENT_VERSION = "2.1.4"
+CURRENT_VERSION = "2.1.5"
 
 
 def _configure_stdio():
@@ -89,12 +89,49 @@ RELEASE_API = "https://api.github.com/repos/cyrus8765/MC-OSM-Generator/releases/
 
 
 def _github_json(url):
-    req = urllib.request.Request(url, headers={
+    headers = {
         "User-Agent": "MC-OSM-CLI/%s" % CURRENT_VERSION,
         "Accept": "application/vnd.github+json",
-    })
+    }
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = "Bearer %s" % token
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _latest_release_fallback():
+    """
+    GitHub API 对未登录 IP 有 60 次/小时限制；被限流时改用 Release 页重定向。
+    资产名沿用本仓库约定：MC-OSM-Generator-<tag>-windows.zip。
+    """
+    page = "https://github.com/cyrus8765/MC-OSM-Generator/releases/latest"
+    req = urllib.request.Request(page, headers={
+        "User-Agent": "MC-OSM-CLI/%s" % CURRENT_VERSION})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        final_url = resp.geturl()
+        html = resp.read().decode("utf-8", "replace")
+    match = re.search(r"/releases/tag/([^/?#]+)", final_url)
+    if not match:
+        raise RuntimeError("无法从 Release 页面解析最新版本号")
+    tag = match.group(1)
+    base = ("https://github.com/cyrus8765/MC-OSM-Generator/releases/download/"
+            + tag + "/")
+    name = "MC-OSM-Generator-%s-windows.zip" % tag
+    assets = [{
+        "name": name,
+        "browser_download_url": base + name,
+        "size": 0,
+    }]
+    if "SHA256SUMS.txt" in html:
+        assets.append({
+            "name": "SHA256SUMS.txt",
+            "browser_download_url": base + "SHA256SUMS.txt",
+            "size": 0,
+        })
+    print("[i] API 被限流，已改用 Release 页面：%s" % tag)
+    return {"tag_name": tag, "assets": assets}
 
 
 def download_latest(out_dir="."):
@@ -102,7 +139,11 @@ def download_latest(out_dir="."):
     out_dir = os.path.abspath(os.path.expanduser(out_dir or "."))
     os.makedirs(out_dir, exist_ok=True)
     print("[>] 查询最新 Release…")
-    release = _github_json(RELEASE_API)
+    try:
+        release = _github_json(RELEASE_API)
+    except Exception as exc:
+        print("[!] GitHub API 查询失败：%s" % exc)
+        release = _latest_release_fallback()
     tag = release.get("tag_name") or "latest"
     assets = release.get("assets") or []
     zips = [a for a in assets if str(a.get("name", "")).lower().endswith(".zip")]
