@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - "core.py"
+      - "translation.py"
       - "gui.py"
       - "cli.py"
       - "plugins/**"
@@ -20,6 +21,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  APP_VERSION: "2.1.4"
 
 jobs:
   build-windows:
@@ -50,7 +54,7 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: |
-          python -m compileall -q core.py gui.py cli.py plugins
+          python -m compileall -q core.py translation.py gui.py cli.py plugins
           if ($LASTEXITCODE -ne 0) {
             throw "Python compile validation failed"
           }
@@ -91,22 +95,23 @@ jobs:
       - name: Zip dist folder
         shell: pwsh
         run: |
-          Compress-Archive -Path dist\* -DestinationPath MC-OSM-Generator-windows.zip -Force
-          Get-Item MC-OSM-Generator-windows.zip |
-            Format-List Name, Length, FullName
+          $zip = "MC-OSM-Generator-v$env:APP_VERSION-windows.zip"
+          Compress-Archive -Path dist\* -DestinationPath $zip -Force
+          Get-Item $zip | Format-List Name, Length, FullName
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |
-          $hash = (Get-FileHash MC-OSM-Generator-windows.zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  MC-OSM-Generator-windows.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          $zip = "MC-OSM-Generator-v$env:APP_VERSION-windows.zip"
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Set-Content -Encoding ascii SHA256SUMS.txt
           Get-Content SHA256SUMS.txt
 
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
           name: MC-OSM-Generator-windows
-          path: MC-OSM-Generator-windows.zip
+          path: MC-OSM-Generator-v${{ env.APP_VERSION }}-windows.zip
           if-no-files-found: error
           retention-days: 14
 
