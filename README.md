@@ -20,7 +20,11 @@ OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯
 [**插件仓库**](https://github.com/cyrus8765/MC-OSM-Plugins) ·
 [**更新日志**](CHANGELOG.md)
 
-> 在线演示运行在 Streamlit Community Cloud。实例休眠后首次访问会显示 “waking up”，通常等待 20–60 秒即可进入；若超过 2 分钟仍空白，请提 Issue。
+> [!TIP]
+> **在线演示打不开？**
+> - 首次访问显示 “This will take just a sec! Your app is waking up!”：实例在冷启动，等 20–60 秒，不要连续刷新。
+> - 出现 “Huh. This isn’t supposed to happen.” / `Received no response from server` / `Code: 1ST`：这是 Streamlit 前端与实例的 WebSocket 断开，不是地图生成报错。先刷新一次；仍失败请在系统浏览器（Safari / Chrome）打开，不要用聊天软件内置浏览器；最后在右下角 “Manage app” → “Reboot” 重启实例。
+> - 公开演示是单实例，多个访客的生成任务会串行排队；生成过程中不要锁屏或把页面切到后台，完成后临时 Region 缓存会自动清理。
 
 <img src="docs/ui-streamlit.png" width="920" alt="MC-OSM-Generator Streamlit 界面">
 
