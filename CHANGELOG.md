@@ -6,7 +6,7 @@
 
 - Release 资产说明修正：只有一个 `MC-OSM-Generator-v2.1.3-windows.zip`，内含 GUI / CLI 两个单文件，不再写“双 EXE 可直接分发”。
 - 补 `v2.1.0` tag 与 Release（commit `6fa7aea`，源码归档）；`v2.1.1` / `v2.1.2` 未单独发布，历史中没有对应提交或版本号，不补假 tag。
-- 移除重复的 `build-exe.yml`，唯一构建入口为 `build-windows.yml`：main 与手动触发，一次构建 GUI / CLI 两个 EXE。
+- 移除重复的 `build-exe.yml`，唯一构建入口为 `build-windows.yml`：手动或 `main` 代码路径变更触发，一次构建 GUI / CLI 两个 EXE。
 - 新增 `SHA256SUMS.txt` Release 资产，并在 README / Release 正文加入 `certutil -hashfile ... SHA256` 校验命令。
 - Streamlit 演示：`map_size` 上限 256 → 128，选区默认限制 400 km²；支持 `MC_OSM_DEMO_MAX_SIZE`、`MC_OSM_DEMO_MAX_BBOX_KM2` 与 `DEMO_PASSWORD`。
 - Python 3.10.12 源码冒烟通过：64 格离线生成产出 `level.dat`、`region/r.0.0.mca` 与 `preview.png`。
