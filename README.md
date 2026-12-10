@@ -275,7 +275,7 @@ DEM 先做双线性采样，再映射到 Y 轴；边缘 taper 收敛，避免“
 - `incremental=True` 会跳过逐格自检：旧存档里的玩家方块本来就不在本次预期中。
 - Data Console 的 Blocks JSON 有硬上限：300,000 个方块 / 80,000 个地形柱，超出会截断并提示。
 - 默认目标为 Java Edition 1.20.4；区块格式面向 1.16+。Create 工厂写入 `create:*` 方块，需要 Create 模组才能正常显示。
-- Windows EXE 未签名，可能出现 SmartScreen 提示；Release 提供 `SHA256SUMS.txt`，用 `certutil -hashfile <zip> SHA256` 核对后再运行。
+- Windows 包内的 EXE 未签名，可能出现 SmartScreen 提示；Release 提供 `SHA256SUMS.txt`，用 `certutil -hashfile <zip> SHA256` 核对后再运行。
 
 ---
 

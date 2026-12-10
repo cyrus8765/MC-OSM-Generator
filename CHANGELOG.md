@@ -2,9 +2,11 @@
 
 本文件记录 MC-OSM-Generator 的主要版本变更。详细代码提交见 [GitHub Commits](https://github.com/cyrus8765/MC-OSM-Generator/commits/main)。
 
-## v2.1.5 · DOWNLOAD FALLBACK
+## v2.1.5 · TRANSLATE & BUNDLE
 
 **2026-12-10**
+
+本版沿用 v2.1.4 的 TRANSLATE & BUNDLE 主题，重点是下载链路加固。
 
 - `cli.py --download-latest` 在 GitHub API 被限流（403）时自动回退到 Release 页面重定向解析版本号，不再直接失败。
 - 支持 `GITHUB_TOKEN` 环境变量提升 API 限额；无 Token 时用资产命名约定构造下载地址。
