@@ -95,8 +95,8 @@ PLUGIN_MAX_BYTES = 2 * 1024 * 1024
 
 GITHUB_URL = "https://github.com/cyrus8765/MC-OSM-Generator"
 PROJECT_NAME = "MC-OSM-Generator"
-VERSION = "v2.1.3 · PLUGIN CONFIG"
-CURRENT_VERSION = "2.1.3"
+VERSION = "v2.1.4 · TRANSLATE & BUNDLE"
+CURRENT_VERSION = "2.1.4"
 RELEASE_API = "https://api.github.com/repos/cyrus8765/MC-OSM-Generator/releases/latest"
 
 _APP_INSTANCE = None
@@ -203,6 +203,15 @@ def default_config():
         "east": "8.5420",
         "backup_on": True,
         "biome_on": True,
+        "translate_on": False,
+        "translate_target": "zh",
+        "translate_provider": "auto",
+        "translate_source": "auto",
+        "translate_engine": "bing",
+        "translate_model": "",
+        "translate_endpoint": "",
+        "translate_api_key": "",
+        "translate_max_items": "80",
         "sftp_host": "",
         "sftp_port": "22",
         "sftp_user": "root",
@@ -1231,10 +1240,46 @@ class App(ctk.CTk):
                      justify="left", font=("Microsoft YaHei UI", 9), text_color=DIM
                      ).grid(row=15, column=0, sticky="w", pady=(2, 6))
 
-        self._label(f, "导出格式（生成完成后异步执行）").grid(
+        self._label(f, "告示牌翻译（可选）").grid(
             row=16, column=0, sticky="w", **pad)
+        tr_box = ctk.CTkFrame(f, fg_color="transparent")
+        tr_box.grid(row=17, column=0, sticky="ew", pady=(0, 4))
+        self.v_translate = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            tr_box, text="翻译建筑 / 地铁站名称", variable=self.v_translate,
+            onvalue=True, offvalue=False, fg_color=CYAN, hover_color=CYAN,
+            border_color="#2a3a50", checkmark_color="#031018",
+            text_color=TEXT, font=("Microsoft YaHei UI", 11)
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 3))
+        self.v_translate_target = tk.StringVar(value="zh")
+        self.v_translate_provider = tk.StringVar(value="auto")
+        ctk.CTkOptionMenu(
+            tr_box, variable=self.v_translate_target,
+            values=["zh", "en", "ja"], width=72, height=28,
+            fg_color=CARD, button_color="#1b2836", button_hover_color="#233043",
+            text_color=CYAN, font=("Consolas", 10)
+        ).grid(row=1, column=0, sticky="w")
+        ctk.CTkOptionMenu(
+            tr_box, variable=self.v_translate_provider,
+            values=["auto", "argos", "translators", "ollama", "openai",
+                    "libretranslate", "off"],
+            width=132, height=28, fg_color=CARD, button_color="#1b2836",
+            button_hover_color="#233043", text_color=CYAN,
+            font=("Consolas", 10)
+        ).grid(row=1, column=1, sticky="w", padx=(6, 0))
+        self.v_translate_model = tk.StringVar(value="")
+        self._entry(tr_box, self.v_translate_model,
+                    "模型：qwen2.5:7b / hunyuan-mt3").grid(
+                        row=2, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        ToolTip(tr_box,
+                "优先读 OSM 的 name:zh / name:en 标签，缺标签才调用翻译器。\n"
+                "auto：Argos 离线 → Ollama 本地 → Translators 在线；都可失败保留原文。\n"
+                "默认关闭。公开演示不建议启用在线 provider。")
+
+        self._label(f, "导出格式（生成完成后异步执行）").grid(
+            row=18, column=0, sticky="w", **pad)
         export_box = ctk.CTkFrame(f, fg_color="transparent")
-        export_box.grid(row=17, column=0, sticky="ew", pady=(0, 4))
+        export_box.grid(row=19, column=0, sticky="ew", pady=(0, 4))
         self.chk_export_schem = ctk.BooleanVar(value=False)
         self.chk_export_nbt = ctk.BooleanVar(value=False)
         self.chk_export_obj = ctk.BooleanVar(value=False)
@@ -2426,6 +2471,13 @@ class App(ctk.CTk):
                                       border_width=1, border_color="#233043",
                                       text_color=VIOLET, command=self._open_game)
         self.btn_game.pack(side="left", padx=3)
+        self.btn_bundle = ctk.CTkButton(
+            self.actions, text="⬇ 一键打包", width=96, height=28,
+            fg_color="#10212b", hover_color="#163441",
+            border_width=1, border_color="#1f5a69",
+            text_color=GREEN, command=self._bundle_last_world)
+        self.btn_bundle.pack(side="left", padx=3)
+        ToolTip(self.btn_bundle, "把存档、preview.png、可选 .schem 和安装说明打成一个 zip。")
         self.btn_compare = ctk.CTkButton(
             self.actions, text="🛰 卫星对比", width=108, height=28,
             fg_color="#10212b", hover_color="#163441",
@@ -2610,6 +2662,16 @@ class App(ctk.CTk):
             self.v_backup.set(bool(c.get("backup_on", True)))
         if hasattr(self, "v_biome"):
             self.v_biome.set(bool(c.get("biome_on", True)))
+        if hasattr(self, "v_translate"):
+            self.v_translate.set(bool(c.get("translate_on", False)))
+            self.v_translate_target.set(str(c.get("translate_target") or "zh"))
+            self.v_translate_provider.set(str(c.get("translate_provider") or "auto"))
+            self.v_translate_source = str(c.get("translate_source") or "auto")
+            self.v_translate_engine = str(c.get("translate_engine") or "bing")
+            self.v_translate_model.set(str(c.get("translate_model") or ""))
+            self.v_translate_endpoint = str(c.get("translate_endpoint") or "")
+            self.v_translate_api_key = str(c.get("translate_api_key") or "")
+            self.v_translate_max_items = str(c.get("translate_max_items") or "80")
         self.v_geojson.set(c.get("geojson_path") or "")
         self.v_local_osm.set(c.get("local_osm_path") or "")
         self.v_palette.set(c.get("palette_path") or "")
@@ -2646,6 +2708,15 @@ class App(ctk.CTk):
             "proxy": self.v_proxy.get().strip() if hasattr(self, "v_proxy") else "",
             "backup_on": bool(self.v_backup.get()) if hasattr(self, "v_backup") else True,
             "biome_on": bool(self.v_biome.get()) if hasattr(self, "v_biome") else True,
+            "translate_on": bool(self.v_translate.get()) if hasattr(self, "v_translate") else False,
+            "translate_target": self.v_translate_target.get() if hasattr(self, "v_translate_target") else "zh",
+            "translate_provider": self.v_translate_provider.get() if hasattr(self, "v_translate_provider") else "auto",
+            "translate_source": getattr(self, "v_translate_source", "auto"),
+            "translate_engine": getattr(self, "v_translate_engine", "bing"),
+            "translate_model": self.v_translate_model.get() if hasattr(self, "v_translate_model") else "",
+            "translate_endpoint": getattr(self, "v_translate_endpoint", ""),
+            "translate_api_key": getattr(self, "v_translate_api_key", ""),
+            "translate_max_items": getattr(self, "v_translate_max_items", "80"),
             "sftp_host": self.v_sftp_host.get().strip() if hasattr(self, "v_sftp_host") else "",
             "sftp_port": self.v_sftp_port.get().strip() if hasattr(self, "v_sftp_port") else "22",
             "sftp_user": self.v_sftp_user.get().strip() if hasattr(self, "v_sftp_user") else "root",
@@ -3123,6 +3194,15 @@ class App(ctk.CTk):
             run_verify=True,
             backup_on=bool(cfg.get("backup_on", True)),
             biome_on=bool(cfg.get("biome_on", True)),
+            translate_on=bool(cfg.get("translate_on", False)),
+            translate_target=str(cfg.get("translate_target") or "zh"),
+            translate_provider=str(cfg.get("translate_provider") or "auto"),
+            translate_source=str(cfg.get("translate_source") or "auto"),
+            translate_engine=str(cfg.get("translate_engine") or "bing"),
+            translate_model=str(cfg.get("translate_model") or ""),
+            translate_endpoint=str(cfg.get("translate_endpoint") or ""),
+            translate_api_key=str(cfg.get("translate_api_key") or ""),
+            translate_max_items=int(cfg.get("translate_max_items") or 80),
             datapack_on=bool(cfg.get("datapack_on", True)),
             create_on=bool(cfg.get("create_on", True)),
             plugins_enabled=cfg.get("enabled_plugins", sorted(self.enabled_plugins)),
@@ -3551,6 +3631,41 @@ class App(ctk.CTk):
                 subprocess.Popen(["xdg-open", "minecraft://"])
         except Exception:
             messagebox.showinfo("未找到启动器", "系统里没有注册 minecraft:// 协议，请手动打开启动器。")
+
+    def _bundle_last_world(self):
+        """把最近一次生成的存档、预览、投影和说明打成一个 zip。"""
+        world_dir = self.last_world_dir
+        if not world_dir or not os.path.isdir(world_dir):
+            messagebox.showinfo("还没有结果", "先生成一个世界，再一键打包。")
+            return
+        name = os.path.basename(world_dir.rstrip("\\/")) or "OSMWorld"
+        target = filedialog.asksaveasfilename(
+            title="保存一键下载包",
+            defaultextension=".zip",
+            initialfile="%s-bundle.zip" % name,
+            filetypes=[("Zip 压缩包", "*.zip")])
+        if not target:
+            return
+        preview = os.path.join(world_dir, "preview.png")
+        schem = None
+        for cand in (os.path.join(os.path.dirname(world_dir), name + ".schem"),
+                     os.path.join(world_dir, name + ".schem")):
+            if os.path.exists(cand):
+                schem = cand
+                break
+        try:
+            info = core.export_bundle(world_dir, target,
+                                      preview_path=preview if os.path.exists(preview) else None,
+                                      schematic_path=schem,
+                                      level_name=name)
+        except Exception as exc:
+            messagebox.showerror("打包失败", str(exc))
+            return
+        messagebox.showinfo(
+            "打包完成",
+            "已生成 %s\n%d 个文件，%.1f MB。" % (
+                info["bundle_path"], info["files"],
+                info["bundle_bytes"] / (1024.0 * 1024.0)))
 
     # ------------------------------------------------------------ 卫星对比 / 语音播报
 

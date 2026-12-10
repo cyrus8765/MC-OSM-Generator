@@ -26,6 +26,15 @@ paramiko>=3.4.0
 # 桌面语音播报（可选；Windows SAPI 可用，Linux 需额外安装 espeak）
 pyttsx3>=2.90
 
+# 告示牌翻译（可选；不装也能生成，只是 provider=off / auto 时跳过）
+# 在线聚合：pip install translators
+# 离线模型：pip install argostranslate（首次使用需下载语言包）
+# 本地大模型：安装 Ollama 并 ollama pull qwen2.5:7b，无需 Python 依赖
+# OpenAI 兼容 / 腾讯混元 Hy-MT3：任何 OpenAI 兼容服务即可，仅用标准库 urllib
+# LibreTranslate：自建服务，或 pip install libretranslate
+# translators>=5.9.0
+# argostranslate>=1.9.0
+
 # 插件市场（v2.1.0）
 # 不新增强制第三方库：索引拉取复用 requests，下载失败时自动回退 urllib；
 # 插件动态加载使用标准库 importlib；插件文件校验使用标准库 hashlib。

@@ -41,6 +41,7 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+import translation
 from array import array
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import contextmanager
@@ -3131,7 +3132,8 @@ def parse_subways(elements):
         elif rw == "station" and tags.get("subway") == "yes":
             if e.get("type") == "node" and "lat" in e and "lon" in e:
                 stations.append({"lon": e["lon"], "lat": e["lat"],
-                                 "name": tags.get("name", "地铁站")})
+                                 "name": tags.get("name", "地铁站"),
+                                 "tags": tags})
     return {"lines": lines, "stations": stations}
 
 
@@ -6140,6 +6142,56 @@ def export_zip(world_dir, zip_path=None):
     return {"zip_path": zip_path, "zip_bytes": os.path.getsize(zip_path), "files": n}
 
 
+def export_bundle(world_dir, bundle_path=None, preview_path=None,
+                  schematic_path=None, level_name=None):
+    """
+    一键下载包：world 文件夹 + 根目录 preview.png + 可选 .schem + 安装说明。
+    和 export_zip 的区别是它把“打开游戏需要的全部东西”放在一个压缩包里，
+    适合浏览器 / 桌面端的一次点击下载。
+    """
+    world_dir = os.path.abspath(world_dir)
+    base = os.path.basename(world_dir.rstrip(os.sep)) or (level_name or "OSMWorld")
+    if bundle_path is None:
+        bundle_path = os.path.join(tempfile.gettempdir(), base + "-bundle.zip")
+    os.makedirs(os.path.dirname(os.path.abspath(bundle_path)) or ".",
+                exist_ok=True)
+    preview_path = preview_path or os.path.join(world_dir, "preview.png")
+    n = 0
+    with zipfile.ZipFile(bundle_path, "w", zipfile.ZIP_DEFLATED,
+                         compresslevel=6) as zf:
+        for root, dirs, files in os.walk(world_dir):
+            dirs[:] = [d for d in dirs if d not in (".backup", "__pycache__")]
+            for fn in sorted(files):
+                if fn in ("session.lock", "preview.png") and root == world_dir:
+                    continue
+                fp = os.path.join(root, fn)
+                arc = os.path.join(base, os.path.relpath(fp, world_dir))
+                zf.write(fp, arc)
+                n += 1
+        if preview_path and os.path.isfile(preview_path):
+            zf.write(preview_path, "preview.png")
+            n += 1
+        if schematic_path and os.path.isfile(schematic_path):
+            zf.write(schematic_path, os.path.basename(schematic_path))
+            n += 1
+        readme = (
+            "MC-OSM-Generator 一键下载包\n"
+            "===========================\n\n"
+            "1. 解压本压缩包。\n"
+            "2. 把 %s 文件夹整个放进 .minecraft/saves/。\n"
+            "3. 启动 Minecraft Java Edition 1.20.4，选择存档 %s 进入。\n\n"
+            "preview.png 是俯视预览；如果包内有 .schem，可用 WorldEdit / Litematica 粘贴。\n"
+            "更多说明见 https://github.com/cyrus8765/MC-OSM-Generator\n"
+        ) % (base, base)
+        zf.writestr("安装说明.txt", readme)
+        n += 1
+    return {
+        "bundle_path": bundle_path,
+        "bundle_bytes": os.path.getsize(bundle_path),
+        "files": n,
+    }
+
+
 # ============================================================================
 # 自检
 # ============================================================================
@@ -7610,7 +7662,12 @@ def generate_world(bbox, save_path, status_callback,
                    plugin_dir=None, plugin_settings=None,
                    cancel_callback=None,
                    stream_cache_dir=None,
-                   stream_memory_limit_mb=STREAM_MEMORY_LIMIT_MB):
+                   stream_memory_limit_mb=STREAM_MEMORY_LIMIT_MB,
+                   translate_on=False, translate_target="zh",
+                   translate_provider="off", translate_source="auto",
+                   translate_engine="bing", translate_model="",
+                   translate_endpoint="", translate_api_key="",
+                   translate_cache_path=None, translate_max_items=80):
     """
     生成一个完整的 Minecraft Java 版存档。
 
@@ -7697,6 +7754,28 @@ def generate_world(bbox, save_path, status_callback,
         流式 NBT 临时缓存目录；为空时自动 tempfile.mkdtemp()，生成结束清理。
     stream_memory_limit_mb : int
         流式写盘的 RSS 阈值（MB），默认 2048；超过后 gc.collect() 并打印降载日志。
+    translate_on : bool
+        是否翻译会写进告示牌的建筑名 / 地铁站名。默认 False，完全保持旧行为。
+    translate_target : str
+        目标语言，默认 zh；也支持 en / ja / ko / de / fr / es / ru 等。
+    translate_provider : str
+        off / auto / argos / translators / ollama / openai / libretranslate。
+        auto 按“Argos 离线 → Ollama 本地 → Translators 在线”的顺序选择。
+    translate_source : str
+        源语言，默认 auto；Argos 这类必须显式源语言的翻译器会做保守判断。
+    translate_engine : str
+        Translators 库的引擎名，默认 bing；例如 google / bing / alibaba。
+    translate_model : str
+        Ollama / OpenAI 兼容接口的模型名；Ollama 默认 qwen2.5:7b。
+    translate_endpoint : str
+        自定义服务地址；Ollama 默认 http://127.0.0.1:11434，OpenAI 兼容默认
+        http://127.0.0.1:8000/v1，LibreTranslate 默认 http://127.0.0.1:5000。
+    translate_api_key : str
+        OpenAI 兼容接口的 Bearer Token；默认读 MC_OSM_TRANSLATE_API_KEY。
+    translate_cache_path : str
+        翻译缓存 JSON；默认 ~/.mc_osm_generator/translation_cache.json。
+    translate_max_items : int
+        单次生成最多翻译多少个唯一名称，默认 80，防止公共实例被长文本拖死。
 
     返回
     ----
@@ -7787,6 +7866,27 @@ def generate_world(bbox, save_path, status_callback,
             globals()["MAX_WORKERS"] = max(1, int(globals()["WORKERS"]))
             globals()["ENTITY_LIST"] = []
             BLOCK_ENTITIES.clear()
+
+            translator = None
+            translation_stats = {}
+            if translate_on:
+                translator = translation.Translator(
+                    target=translate_target,
+                    provider=translate_provider,
+                    source=translate_source,
+                    cache_path=translate_cache_path,
+                    max_items=translate_max_items,
+                    engine=translate_engine,
+                    model=translate_model,
+                    endpoint=translate_endpoint,
+                    api_key=translate_api_key,
+                )
+                _emit(emit, "[i] 告示牌翻译：%s → %s（provider=%s）" % (
+                    translate_source, translator.target,
+                    translator.resolved_provider))
+                if translator.resolved_provider == "off":
+                    _emit(emit, "[!] 没有可用的翻译器；本次保留 OSM 原始名称")
+
             if palette_path:
                 load_palette(palette_path)
                 _emit(emit, "[+] 自定义材质表：%s" % palette_path)
@@ -7967,6 +8067,9 @@ def generate_world(bbox, save_path, status_callback,
                         1.0 / proj.blocks_per_meter, (south + north) / 2.0))
 
                     items = parse_buildings(elements)
+                    if translator is not None:
+                        items, translation_stats = translation.translate_buildings(
+                            items, translator, emit=emit)
                     plugin_buildings = _plugin_buildings(items, proj, H)
                     occupied = set()
                     for b in items:
@@ -8043,6 +8146,13 @@ def generate_world(bbox, save_path, status_callback,
                                                    road_keys, rnd_s, emit)
                     if metro_on:
                         subway = parse_subways(elements)
+                        if translator is not None:
+                            sub_stats = translation.translate_subway(
+                                subway, translator, emit=emit)
+                            translation_stats["tag_hits"] = (
+                                int(translation_stats.get("tag_hits", 0))
+                                + int(sub_stats.pop("tag_hits", 0)))
+                            translation_stats.update(sub_stats)
                         sub_cells, sub_st = build_subway(extras, H, subway, proj, emit)
                     else:
                         sub_cells, sub_st = set(), 0
@@ -8369,6 +8479,7 @@ def generate_world(bbox, save_path, status_callback,
                 "palette": palette_path,
                 "traffic": traffic_stats,
                 "plugins": sorted(set(plugin_results)),
+                "translation": translation_stats,
                 "workers": MAX_WORKERS,
                 "progress_preview": progress_preview_path,
                 "proxy": proxy or "",
@@ -8394,7 +8505,7 @@ def generate_world(bbox, save_path, status_callback,
                 shutil.rmtree(stream_cache_root, ignore_errors=True)
 
 
-__all__ = ["generate_world", "verify_world", "export_zip", "read_dem",
+__all__ = ["generate_world", "verify_world", "export_zip", "export_bundle", "read_dem",
            "Projector", "mercator", "make_demo_heightmap", "parse_buildings",
            "parse_roads", "parse_water", "parse_parks", "apply_roads",
            "apply_water", "apply_parks", "build_structure", "fetch_osm",

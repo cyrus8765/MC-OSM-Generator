@@ -8,7 +8,7 @@
 
 OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯 Python 直写 NBT / `.mca`，不需要 WorldEdit、服务端插件，也不需要先打开游戏。
 
-[![Version](https://img.shields.io/badge/version-v2.1.3-22e6ff?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v2.1.4-22e6ff?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Minecraft](https://img.shields.io/badge/Minecraft-Java%201.20.4-62B47A?style=flat-square)](https://www.minecraft.net/)
 [![Windows](https://img.shields.io/badge/Windows-EXE-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest)
@@ -55,13 +55,20 @@ OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯
 
 ### Windows：下载即用
 
-从 [v2.1.3 Release](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest) 下载：
+#### 一键下载
+
+- **浏览器**：打开 [Releases · latest](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest)，点 `MC-OSM-Generator-v2.1.4-windows.zip`。
+- **Windows CLI**：在下载目录执行 `MC-OSM-CLI.exe --download-latest .`，自动抓取最新 Windows 包并校验 SHA-256。
+- **源码 / macOS / Linux**：`python cli.py --download-latest .`。
+- **生成结果**：Streamlit 结果区点「⬇️ 一键下载完整包」，桌面端预览区点「⬇ 一键打包」；包内含 world 文件夹、`preview.png`、可选 `.schem` 与 `安装说明.txt`。
+
+从 [v2.1.4 Release](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest) 下载：
 
 ```text
-MC-OSM-Generator-v2.1.3-windows.zip
+MC-OSM-Generator-v2.1.4-windows.zip
 ```
 
-Release 的 Windows 包只有一个：`MC-OSM-Generator-v2.1.3-windows.zip`（另有 `SHA256SUMS.txt` 校验文件，不是第二个 EXE 包）。**不是两个独立 EXE 下载**；解压这个 zip 后得到两个独立单文件：
+Release 的 Windows 包只有一个：`MC-OSM-Generator-v2.1.4-windows.zip`（另有 `SHA256SUMS.txt` 校验文件，不是第二个 EXE 包）。**不是两个独立 EXE 下载**；解压这个 zip 后得到两个独立单文件：
 
 | 文件 | 用途 |
 | --- | --- |
@@ -77,13 +84,13 @@ Release 的 Windows 包只有一个：`MC-OSM-Generator-v2.1.3-windows.zip`（�
 Release 同时提供 `SHA256SUMS.txt`。Windows 自带 `certutil`，在下载目录执行：
 
 ```bat
-certutil -hashfile MC-OSM-Generator-v2.1.3-windows.zip SHA256
+certutil -hashfile MC-OSM-Generator-v2.1.4-windows.zip SHA256
 ```
 
 把输出的 64 位哈希与 `SHA256SUMS.txt` 中的值逐字比对；macOS / Linux 用：
 
 ```bash
-shasum -a 256 MC-OSM-Generator-v2.1.3-windows.zip
+shasum -a 256 MC-OSM-Generator-v2.1.4-windows.zip
 ```
 
 当前 zip 的 SHA-256：`76e40e7f313d5278307fe83429f7894bb8581a7077a5e30299bfd929717ae4f8`。
@@ -92,7 +99,7 @@ shasum -a 256 MC-OSM-Generator-v2.1.3-windows.zip
 
 - **v2.1.0**：已补 tag `v2.1.0`（commit `6fa7aea`）与 GitHub Release，提供源码归档；当时没有发布 Windows 二进制。
 - **v2.1.1 / v2.1.2**：未单独发布，仓库历史中没有对应提交或版本号；v2.1.0 之后直接进入 v2.1.3。旧链接若指向这两个版本，请改用 v2.1.0 或 v2.1.3。
-- **v2.1.3**：当前 Windows zip、`SHA256SUMS.txt` 与在线演示。
+- **v2.1.4**：当前 Windows zip、`SHA256SUMS.txt`、告示牌翻译与一键下载；v2.1.3 仍可在 Releases 历史中下载。
 
 ### 源码运行
 
@@ -160,7 +167,7 @@ docker run --rm -v "$PWD/output:/data" \
 
 | 入口 | 启动方式 | 适合 |
 | --- | --- | --- |
-| **Windows 单包** | 下载 Release 的 `MC-OSM-Generator-v2.1.3-windows.zip`，解压后双击 `MC-OSM-Generator.exe`；命令行用同目录的 `MC-OSM-CLI.exe` | Windows 10/11 最终用户，免 Python |
+| **Windows 单包** | 下载 Release 的 `MC-OSM-Generator-v2.1.4-windows.zip`，解压后双击 `MC-OSM-Generator.exe`；命令行用同目录的 `MC-OSM-CLI.exe` | Windows 10/11 最终用户，免 Python |
 | **Data Console** | 浏览器直接打开 `demo/app.html` | 选地块、核对面积/区块/MC 边界、导出 Blocks JSON 或 CLI 指令 |
 | **Streamlit** | `streamlit run app.py` | 地图框选、实时日志、zip / `.schem` / 预览图下载 |
 | **Desktop** | `python gui.py` 或双击启动器 | 批量队列、插件市场、SFTP、时光机、增量生成 |
@@ -290,6 +297,28 @@ python cli.py --bbox 47.3720,8.5380,47.3800,8.5480 \
   --osm-json ./osm_zurich.json --size 96
 ```
 
+告示牌翻译（只改建筑名 / 地铁站名，默认关闭）：
+
+```bash
+# 优先读 OSM 的 name:zh 标签，缺标签时自动选离线/本地/在线翻译器
+python cli.py --bbox 47.3720,8.5380,47.3800,8.5480 --size 128 \
+  --translate auto --translate-to zh
+
+# 指定 Argos 离线模型（需先安装语言包）
+python cli.py --bbox 47.3720,8.5380,47.3800,8.5480 --translate argos
+
+# 指定 Ollama 本地模型
+python cli.py --bbox 47.3720,8.5380,47.3800,8.5480 \
+  --translate ollama --translate-model qwen2.5:7b
+
+# 指定 OpenAI 兼容服务（vLLM / LM Studio / 腾讯混元 Hy-MT3 等）
+python cli.py --bbox 47.3720,8.5380,47.3800,8.5480 \
+  --translate openai --translate-model hunyuan-mt3 \
+  --translate-endpoint http://127.0.0.1:8000/v1
+```
+
+翻译器顺序：`argos`（离线）→ `ollama`（本地）→ `translators`（在线聚合）。任何一条失败都保留 OSM 原文，连续失败 3 次停止本轮；翻译结果缓存在 `~/.mc_osm_generator/translation_cache.json`。Streamlit 与桌面端在参数面板勾选「翻译告示牌名称」即可，公开演示默认关闭。
+
 Python API：
 
 ```python
@@ -308,13 +337,22 @@ result = core.generate_world(
     datapack_on=True,
     create_on=False,          # 需要 Create 模组时才开启
     workers=4,
+    translate_on=True,        # 只翻译告示牌名称
+    translate_provider="auto",
+    translate_target="zh",
 )
 
 print(result["world_dir"])
+print(result.get("translation"))   # provider / translated / tag_hits / failed
 
 core.export_to_sponge_schem(result["world_dir"], "./OSMWorld.schem")
 core.export_to_structure_nbt(result["world_dir"], "./OSMWorld.nbt")
 core.export_to_obj(result["world_dir"], "./OSMWorld.obj")
+
+# 一键下载包：存档 + preview.png + 可选 .schem + 安装说明
+core.export_bundle(result["world_dir"], "./OSMWorld-bundle.zip",
+                   preview_path=result.get("preview"),
+                   schematic_path="./OSMWorld.schem")
 ```
 
 ---

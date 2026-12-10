@@ -2,6 +2,20 @@
 
 本文件记录 MC-OSM-Generator 的主要版本变更。详细代码提交见 [GitHub Commits](https://github.com/cyrus8765/MC-OSM-Generator/commits/main)。
 
+## v2.1.4 · TRANSLATE & BUNDLE
+
+**2026-12-10**
+
+- 新增 `translation.py`：告示牌翻译层，只改建筑 `name` 与地铁站 `name`，默认关闭。
+- 优先读 OSM `name:zh` / `name:zh-Hans` / `name:en` / `name:ja` 等标签，缺标签才调用翻译器。
+- 支持 `argos`（离线）、`translators`（在线）、`ollama`（本地模型）、`openai`（OpenAI 兼容 / 腾讯混元 Hy-MT3）、`libretranslate`；`auto` 按离线 → 本地 → 在线降级。
+- 翻译缓存 `~/.mc_osm_generator/translation_cache.json`；单条失败保留原文，连续失败 3 次停止本轮，不中断生成。
+- CLI 新增 `--translate` / `--translate-to` / `--translate-from` / `--translate-engine` / `--translate-model` / `--translate-endpoint` / `--translate-api-key` / `--translate-cache` / `--translate-max-items`。
+- Streamlit 与桌面端新增翻译控件；地铁解析补 `tags`，站名可优先使用 OSM 多语言标签。
+- 新增 `core.export_bundle()` 与「一键下载完整包」：world 文件夹 + `preview.png` + 可选 `.schem` + `安装说明.txt`。
+- 新增 `cli.py --download-latest [DIR]`：从 GitHub 最新 Release 下载 Windows 单包，并用 `SHA256SUMS.txt` 校验。
+- Windows 构建产物改为版本化文件名 `MC-OSM-Generator-v2.1.4-windows.zip`；workflow paths 与 `compileall` 覆盖 `translation.py`。
+
 ## 发布整理 · 2026-12-10
 
 - Release 资产说明修正：只有一个 `MC-OSM-Generator-v2.1.3-windows.zip`，内含 GUI / CLI 两个单文件，不再写“双 EXE 可直接分发”。

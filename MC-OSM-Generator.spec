@@ -57,6 +57,7 @@ icon = ICON_PATH if os.path.exists(ICON_PATH) else None
 
 hiddenimports = [
     "core",
+    "translation",
     "PIL",
     "PIL._tkinter_finder",
     "PIL.Image",

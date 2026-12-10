@@ -12,17 +12,19 @@ cli.py —— 无界面命令行入口（桌面、服务器、iPhone 上的 a-Sh
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sys
+import urllib.request
 
 import core
 
 BUILD_RE = re.compile(r"生成建筑\s*(\d+)\s*/\s*(\d+)")
 
 
-CURRENT_VERSION = "2.1.3"
+CURRENT_VERSION = "2.1.4"
 
 
 def _configure_stdio():
@@ -83,14 +85,96 @@ def human_size(n):
     return "%.1f GB" % n
 
 
+RELEASE_API = "https://api.github.com/repos/cyrus8765/MC-OSM-Generator/releases/latest"
+
+
+def _github_json(url):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "MC-OSM-CLI/%s" % CURRENT_VERSION,
+        "Accept": "application/vnd.github+json",
+    })
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def download_latest(out_dir="."):
+    """从 GitHub 最新 Release 下载 Windows 单包，并用 SHA256SUMS.txt 校验。"""
+    out_dir = os.path.abspath(os.path.expanduser(out_dir or "."))
+    os.makedirs(out_dir, exist_ok=True)
+    print("[>] 查询最新 Release…")
+    release = _github_json(RELEASE_API)
+    tag = release.get("tag_name") or "latest"
+    assets = release.get("assets") or []
+    zips = [a for a in assets if str(a.get("name", "")).lower().endswith(".zip")]
+    if not zips:
+        raise RuntimeError("最新 Release 没有 zip 资产：%s" % tag)
+    asset = zips[0]
+    name = asset["name"]
+    target = os.path.join(out_dir, name)
+    url = asset["browser_download_url"]
+    print("[i] 版本 %s" % tag)
+    print("[i] 下载 %s（%s）" % (name, human_size(asset.get("size", 0))))
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "MC-OSM-CLI/%s" % CURRENT_VERSION})
+    digest = hashlib.sha256()
+    done = 0
+    total = int(asset.get("size") or 0)
+    with urllib.request.urlopen(req, timeout=60) as resp, open(target, "wb") as fp:
+        while True:
+            chunk = resp.read(1024 * 256)
+            if not chunk:
+                break
+            fp.write(chunk)
+            digest.update(chunk)
+            done += len(chunk)
+            if total and sys.stdout.isatty():
+                sys.stdout.write("\r[%3d%%] %s" % (
+                    int(done * 100 / total), human_size(done)))
+                sys.stdout.flush()
+    if sys.stdout.isatty():
+        sys.stdout.write("\n")
+    print("[+] 已保存：%s（%s）" % (target, human_size(done)))
+
+    sums = next((a for a in assets
+                 if str(a.get("name", "")).lower() == "sha256sums.txt"), None)
+    if sums:
+        try:
+            req = urllib.request.Request(sums["browser_download_url"], headers={
+                "User-Agent": "MC-OSM-CLI/%s" % CURRENT_VERSION})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                text = resp.read().decode("utf-8", "replace")
+            expected = ""
+            for line in text.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[-1].lstrip("*") == name:
+                    expected = parts[0].lower()
+                    break
+            actual = digest.hexdigest().lower()
+            if expected and expected != actual:
+                raise RuntimeError("SHA-256 不匹配：期望 %s，实际 %s" % (expected, actual))
+            if expected:
+                print("[+] SHA-256 校验通过：%s" % actual)
+            else:
+                print("[!] SHA256SUMS.txt 里没有 %s，跳过比对" % name)
+        except Exception as exc:
+            print("[!] 校验失败：%s" % exc, file=sys.stderr)
+            return {"path": target, "verified": False, "ok": False}
+    else:
+        print("[!] Release 没有 SHA256SUMS.txt，跳过校验")
+    return {"path": target, "verified": bool(sums), "ok": True}
+
+
 def main(argv=None):
     _configure_stdio()
     ap = argparse.ArgumentParser(
         prog="cli.py", description="现实世界 → Minecraft 存档（无界面版）")
     ap.add_argument("--version", action="version",
                     version="MC-OSM-CLI %s" % CURRENT_VERSION)
-    ap.add_argument("--bbox", required=True,
+    ap.add_argument("--bbox", default="",
                     help="south,west,north,east，例如 47.3720,8.5380,47.3800,8.5480")
+    ap.add_argument("--download-latest", nargs="?", const=".", default=None,
+                    metavar="DIR",
+                    help="一键下载最新 Windows 单包到 DIR（默认当前目录）并校验 SHA-256")
     ap.add_argument("--size", type=int, default=96, help="地图边长（方块），默认 96")
     ap.add_argument("--out", default="", help="输出目录，默认 ./<name>")
     ap.add_argument("--name", default="OSMWorld", help="世界名，默认 OSMWorld")
@@ -113,7 +197,43 @@ def main(argv=None):
                     help="启用的插件 ID，逗号分隔；all 表示全部启用，留空表示关闭")
     ap.add_argument("--plugin-dir", default="",
                     help="插件目录，默认 cli.py 同级的 plugins/")
+    ap.add_argument("--translate", nargs="?", const="auto", default="off",
+                    choices=("off", "auto", "argos", "translators",
+                             "ollama", "openai", "libretranslate"),
+                    help="翻译告示牌名称：off/auto/argos/translators/ollama/"
+                         "openai/libretranslate；不带值等价于 auto")
+    ap.add_argument("--translate-to", default="zh",
+                    help="翻译目标语言，默认 zh（简体中文）")
+    ap.add_argument("--translate-from", default="auto",
+                    help="源语言，默认 auto；Argos 会按文字脚本做保守判断")
+    ap.add_argument("--translate-engine", default="bing",
+                    help="Translators 库的引擎，默认 bing；如 google / alibaba")
+    ap.add_argument("--translate-model", default="",
+                    help="Ollama / OpenAI 兼容接口的模型名")
+    ap.add_argument("--translate-endpoint", default="",
+                    help="自定义翻译服务地址；Ollama 默认 127.0.0.1:11434")
+    ap.add_argument("--translate-api-key", default="",
+                    help="OpenAI 兼容接口 Token；默认读 MC_OSM_TRANSLATE_API_KEY")
+    ap.add_argument("--translate-cache", default="",
+                    help="翻译缓存 JSON 路径，默认用户目录下")
+    ap.add_argument("--translate-max-items", type=int, default=80,
+                    help="单次最多翻译多少个唯一名称，默认 80")
     args = ap.parse_args(argv)
+
+    if args.download_latest is not None:
+        try:
+            info = download_latest(args.download_latest)
+        except Exception as exc:
+            print("[x] 下载失败：%s" % exc, file=sys.stderr)
+            return 1
+        if not args.quiet:
+            print(json.dumps(info, ensure_ascii=False, indent=2))
+        return 0 if info.get("ok") else 1
+
+    if not args.bbox:
+        print("[x] 缺少 --bbox；或者使用 --download-latest 只下载 Windows 包",
+              file=sys.stderr)
+        return 2
 
     try:
         bbox = parse_bbox(args.bbox)
@@ -165,6 +285,16 @@ def main(argv=None):
                                    if p.strip()]),
             plugin_dir=(args.plugin_dir or
                         os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")),
+            translate_on=(args.translate != "off"),
+            translate_target=args.translate_to,
+            translate_provider=args.translate,
+            translate_source=args.translate_from,
+            translate_engine=args.translate_engine,
+            translate_model=args.translate_model,
+            translate_endpoint=args.translate_endpoint,
+            translate_api_key=args.translate_api_key,
+            translate_cache_path=(args.translate_cache or None),
+            translate_max_items=int(args.translate_max_items),
         )
     except KeyboardInterrupt:
         print("\n[x] 已中断", file=sys.stderr)

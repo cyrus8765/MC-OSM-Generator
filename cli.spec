@@ -34,6 +34,7 @@ datas += collect_data_files("rasterio")
 
 hiddenimports = [
     "core",
+    "translation",
     "PIL",
     "PIL.Image",
     "requests",

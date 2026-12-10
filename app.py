@@ -24,6 +24,7 @@ from folium.plugins import Draw
 from streamlit_folium import st_folium
 
 import core
+import translation
 
 
 def _env_int(name, default, minimum, maximum):
@@ -48,6 +49,21 @@ def _env_float(name, default, minimum, maximum):
 DEMO_MAX_MAP_SIZE = _env_int("MC_OSM_DEMO_MAX_SIZE", 128, 64, 512)
 # 选区面积上限，默认 400 km²（约 20 km × 20 km），防止超大 bbox 拉爆 Overpass。
 DEMO_MAX_BBOX_KM2 = _env_float("MC_OSM_DEMO_MAX_BBOX_KM2", 400.0, 1.0, 50000.0)
+
+TRANSLATE_TARGETS = [
+    ("zh", "简体中文"),
+    ("en", "English"),
+    ("ja", "日本語"),
+]
+TRANSLATE_PROVIDERS = [
+    ("auto", "自动（离线优先）"),
+    ("argos", "Argos（离线）"),
+    ("translators", "Translators（在线）"),
+    ("ollama", "Ollama（本地模型）"),
+    ("openai", "OpenAI 兼容 / Hy-MT3"),
+    ("libretranslate", "LibreTranslate"),
+    ("off", "关闭"),
+]
 
 
 def _demo_password():
@@ -518,6 +534,11 @@ if "last_error" not in st.session_state:
 # 标题
 # ============================================================================
 render_banner()
+st.link_button(
+    "⬇️ 一键下载 Windows 桌面版（单包 GUI + CLI）",
+    "https://github.com/cyrus8765/MC-OSM-Generator/releases/latest",
+    use_container_width=False,
+)
 
 left, right = st.columns([6, 4], gap="large")
 
@@ -642,6 +663,46 @@ with right:
     fit_existing = st.checkbox("融合已有地形（fit_existing）", value=False,
                                help="同一目录重复生成时，让新地形和旧地形在边界无缝衔接")
 
+    translate_on = st.checkbox(
+        "翻译告示牌名称",
+        value=False,
+        help="只翻译建筑门牌 / 地铁站名；优先使用 OSM 的 name:zh / name:en 标签，"
+             "缺标签才调用翻译器。默认关闭，不影响生成速度。")
+    translate_target = "zh"
+    translate_provider = "auto"
+    translate_source = "auto"
+    translate_engine = "bing"
+    translate_model = ""
+    translate_endpoint = ""
+    translate_max_items = 80
+    if translate_on:
+        tc1, tc2 = st.columns(2)
+        with tc1:
+            translate_target = st.selectbox(
+                "目标语言", [code for code, _ in TRANSLATE_TARGETS],
+                format_func=lambda code: dict(TRANSLATE_TARGETS).get(code, code),
+                index=0)
+        with tc2:
+            translate_provider = st.selectbox(
+                "翻译器", [code for code, _ in TRANSLATE_PROVIDERS],
+                format_func=lambda code: dict(TRANSLATE_PROVIDERS).get(code, code),
+                index=0)
+        with st.expander("翻译器高级设置", expanded=False):
+            translate_source = st.text_input("源语言（auto / en / de / ja …）",
+                                             value="auto")
+            translate_engine = st.text_input("Translators 引擎", value="bing",
+                                             help="仅 provider=translators 时生效")
+            translate_model = st.text_input(
+                "模型名", value="",
+                help="Ollama 默认 qwen2.5:7b；OpenAI 兼容 / Hy-MT3 必填")
+            translate_endpoint = st.text_input(
+                "服务地址", value="",
+                help="Ollama 默认 127.0.0.1:11434；OpenAI 兼容默认 127.0.0.1:8000/v1")
+            translate_max_items = st.number_input(
+                "最多翻译名称数", min_value=1, max_value=300, value=80, step=10)
+        st.caption("公开演示建议用“自动”或 Argos 离线；在线翻译可能受网络影响，"
+                   "失败时自动保留原文，不会中断生成。")
+
     with st.expander("细节：道路 / 水系 / 公园 / 屋顶", expanded=False):
         road_on = st.checkbox("铺道路（highway）", value=True)
         water_on = st.checkbox("放水系（waterway / natural=water）", value=True)
@@ -702,6 +763,14 @@ with right:
                         roof_style=str(roof_style),
                         make_zip=False,
                         schematic=bool(schem_on),
+                        translate_on=bool(translate_on),
+                        translate_target=translate_target,
+                        translate_provider=translate_provider,
+                        translate_source=translate_source,
+                        translate_engine=translate_engine,
+                        translate_model=translate_model,
+                        translate_endpoint=translate_endpoint,
+                        translate_max_items=int(translate_max_items),
                     )
             except Exception as e:
                 err = e
@@ -765,10 +834,51 @@ with right:
         d3.metric("树", result.get("trees", 0))
         d4.metric("楼梯", result.get("stairs", 0))
 
+        tr = result.get("translation") or {}
+        if tr:
+            st.caption(
+                "告示牌翻译：%s → %s · 成功 %d · OSM 标签命中 %d · 缓存 %d · 跳过 %d · 失败 %d"
+                % (tr.get("provider", "off"), tr.get("target", "zh"),
+                   tr.get("translated", 0), tr.get("tag_hits", 0),
+                   tr.get("cached", 0), tr.get("skipped", 0),
+                   tr.get("failed", 0)))
+
         preview = result.get("preview")
         if preview and os.path.exists(preview):
             st.image(preview, caption="俯视预览（world_dir/preview.png）",
                      use_container_width=True)
+
+        if st.session_state.get("bundle_src") != result["world_dir"]:
+            st.session_state["bundle_path"] = None
+        bundle_path = st.session_state.get("bundle_path")
+        if not bundle_path or not os.path.exists(bundle_path):
+            try:
+                bundle_info = core.export_bundle(
+                    result["world_dir"],
+                    preview_path=preview,
+                    schematic_path=result.get("schematic"),
+                    level_name=result["level_name"])
+                bundle_path = bundle_info["bundle_path"]
+            except Exception as exc:
+                bundle_path = None
+                st.warning("一键打包失败：%s" % exc)
+            st.session_state["bundle_path"] = bundle_path
+            st.session_state["bundle_src"] = result["world_dir"]
+
+        if bundle_path and os.path.exists(bundle_path):
+            with open(bundle_path, "rb") as f:
+                bundle_blob = f.read()
+            st.download_button(
+                "⬇️ 一键下载完整包（%.1f KB）" % (len(bundle_blob) / 1024.0),
+                data=bundle_blob,
+                file_name="%s-bundle.zip" % result["level_name"],
+                mime="application/zip",
+                type="primary",
+                use_container_width=True,
+            )
+            st.caption("完整包 = world 文件夹 + preview.png + 可选 .schem + 安装说明.txt。")
+        else:
+            st.warning("完整包生成失败，可退回下面的单独存档 zip。")
 
         if st.session_state.get("zip_src") != result["world_dir"]:
             st.session_state["zip_path"] = None
@@ -784,7 +894,7 @@ with right:
             with open(zip_path, "rb") as f:
                 blob = f.read()
             st.download_button(
-                "⬇️ 下载存档 .zip（%.1f KB）" % (len(blob) / 1024.0),
+                "⬇️ 仅下载存档 .zip（%.1f KB）" % (len(blob) / 1024.0),
                 data=blob,
                 file_name="%s.zip" % result["level_name"],
                 mime="application/zip",
