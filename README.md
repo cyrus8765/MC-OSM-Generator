@@ -11,7 +11,7 @@ OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯
 [![Version](https://img.shields.io/badge/version-v2.1.5-22e6ff?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Minecraft](https://img.shields.io/badge/Minecraft-Java%201.20.4-62B47A?style=flat-square)](https://www.minecraft.net/)
-[![Windows](https://img.shields.io/badge/Windows-EXE-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows-ZIP-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-black?style=flat-square)](LICENSE)
 
 [**项目主页**](https://cyrus8765.github.io/MC-OSM-Generator/) ·
