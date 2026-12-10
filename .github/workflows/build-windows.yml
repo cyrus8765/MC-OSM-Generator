@@ -28,7 +28,7 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION: "2.1.4"
+  APP_VERSION: "2.1.5"
 
 jobs:
   build-windows:
@@ -139,10 +139,10 @@ jobs:
 
             - 告示牌翻译：OSM name:zh / name:en 标签优先，缺标签才调用 Argos / Ollama / Translators / OpenAI 兼容服务。
             - 一键下载完整包：world 文件夹 + preview.png + 可选 .schem + 安装说明.txt。
-            - 命令行 --download-latest 自动下载并校验 SHA-256。
+            - 命令行 --download-latest 自动下载并校验 SHA-256；API 限流时回退 Release 页面。
             - 默认关闭翻译，不改变旧存档生成行为。
 
-            校验：下载 `SHA256SUMS.txt`，执行 `certutil -hashfile MC-OSM-Generator-v2.1.4-windows.zip SHA256` 并逐字比对。
+            校验：下载 `SHA256SUMS.txt`，执行 `certutil -hashfile MC-OSM-Generator-v2.1.5-windows.zip SHA256` 并逐字比对。
           files: |
             MC-OSM-Generator-v${{ env.APP_VERSION }}-windows.zip
             SHA256SUMS.txt
