@@ -7,7 +7,11 @@
 <meta name="description" content="框选一块真实地块，直接编译成 Minecraft Java 1.20.4 可加载存档：OSM 路网 / 建筑 / 水系 + DEM 高程，纯 Python 直写 NBT/MCA。" />
 <meta property="og:title" content="MC-OSM-Generator · 把真实世界编译成 Minecraft 存档" />
 <meta property="og:description" content="OSM 路网 / 建筑 / 水系 + DEM 高程，纯 Python 直写 NBT/MCA；Windows GUI/CLI、告示牌翻译、一键打包。" />
-<meta property="og:image" content="./ui-plugin-market.png" />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://cyrus8765.github.io/MC-OSM-Generator/" />
+<meta property="og:image" content="https://cyrus8765.github.io/MC-OSM-Generator/ui-plugin-market.png" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="canonical" href="https://cyrus8765.github.io/MC-OSM-Generator/" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Cpath d='M12 44 24 18l10 18 8-12 10 20' fill='none' stroke='%2335d39a' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 <style>
   :root {
@@ -190,10 +194,12 @@
   .card small b { color: #c9d6e8; font-weight: 600; }
 
   /* ---------- gallery ---------- */
-  .gallery { display: grid; grid-template-columns: 1fr; gap: 14px; }
+  .gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
   .gallery figure { margin: 0; position: relative; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; background: #080d15; aspect-ratio: 16 / 9; }
   .gallery img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
   .gallery figure.right img { object-position: right top; }
+  .gallery figure.big { grid-column: 1 / -1; }
+  .gallery figure.contain img { object-fit: contain; }
   .gallery figcaption {
     position: absolute; left: 12px; bottom: 12px; right: 12px;
     padding: 9px 11px; border-radius: 9px; background: rgba(7, 10, 16, .82);
@@ -367,9 +373,17 @@
       </div>
 
       <div class="gallery">
-        <figure>
+        <figure class="big">
           <img src="./ui-plugin-market.png" alt="MC-OSM 插件市场界面" loading="lazy" />
           <figcaption>Plugin Market · 索引、安装与启停；桌面端与 Streamlit 共用同一套插件清单</figcaption>
+        </figure>
+        <figure class="contain">
+          <img src="./streamlit-translation.webp" alt="Streamlit 告示牌翻译控件" loading="lazy" />
+          <figcaption>告示牌翻译 · 勾选后按目标语言翻译 OSM 名称，可选在线或离线翻译器</figcaption>
+        </figure>
+        <figure class="contain">
+          <img src="./streamlit-oneclick.webp" alt="Streamlit 一键下载与一键打包" loading="lazy" />
+          <figcaption>一键交付 · 生成后打包 world、预览与 README，也可直接下载 Windows 桌面版</figcaption>
         </figure>
       </div>
     </div>
