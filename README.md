@@ -8,7 +8,7 @@
 
 OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯 Python 直写 NBT / `.mca`，不需要 WorldEdit、服务端插件，也不需要先打开游戏。
 
-[![Version](https://img.shields.io/badge/version-v2.1.4-22e6ff?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v2.1.5-22e6ff?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Minecraft](https://img.shields.io/badge/Minecraft-Java%201.20.4-62B47A?style=flat-square)](https://www.minecraft.net/)
 [![Windows](https://img.shields.io/badge/Windows-EXE-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest)
@@ -57,18 +57,18 @@ OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯
 
 #### 一键下载
 
-- **浏览器**：打开 [Releases · latest](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest)，点 `MC-OSM-Generator-v2.1.4-windows.zip`。
+- **浏览器**：打开 [Releases · latest](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest)，点 `MC-OSM-Generator-v2.1.5-windows.zip`。
 - **Windows CLI**：在下载目录执行 `MC-OSM-CLI.exe --download-latest .`，自动抓取最新 Windows 包并校验 SHA-256。
 - **源码 / macOS / Linux**：`python cli.py --download-latest .`。
 - **生成结果**：Streamlit 结果区点「⬇️ 一键下载完整包」，桌面端预览区点「⬇ 一键打包」；包内含 world 文件夹、`preview.png`、可选 `.schem` 与 `安装说明.txt`。
 
-从 [v2.1.4 Release](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest) 下载：
+从 [v2.1.5 Release](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest) 下载：
 
 ```text
-MC-OSM-Generator-v2.1.4-windows.zip
+MC-OSM-Generator-v2.1.5-windows.zip
 ```
 
-Release 的 Windows 包只有一个：`MC-OSM-Generator-v2.1.4-windows.zip`（另有 `SHA256SUMS.txt` 校验文件，不是第二个 EXE 包）。**不是两个独立 EXE 下载**；解压这个 zip 后得到两个独立单文件：
+Release 的 Windows 包只有一个：`MC-OSM-Generator-v2.1.5-windows.zip`（另有 `SHA256SUMS.txt` 校验文件，不是第二个 EXE 包）。**不是两个独立 EXE 下载**；解压这个 zip 后得到两个独立单文件：
 
 | 文件 | 用途 |
 | --- | --- |
@@ -84,22 +84,22 @@ Release 的 Windows 包只有一个：`MC-OSM-Generator-v2.1.4-windows.zip`（�
 Release 同时提供 `SHA256SUMS.txt`。Windows 自带 `certutil`，在下载目录执行：
 
 ```bat
-certutil -hashfile MC-OSM-Generator-v2.1.4-windows.zip SHA256
+certutil -hashfile MC-OSM-Generator-v2.1.5-windows.zip SHA256
 ```
 
 把输出的 64 位哈希与 `SHA256SUMS.txt` 中的值逐字比对；macOS / Linux 用：
 
 ```bash
-shasum -a 256 MC-OSM-Generator-v2.1.4-windows.zip
+shasum -a 256 MC-OSM-Generator-v2.1.5-windows.zip
 ```
 
-当前 zip 的 SHA-256：`09d09cc38516848bf6de8938434a5f3fd62d2c2ad1a473e6fc50ac25bace5576`。
+当前 zip 的 SHA-256：`d315cd41c142d5bf44492fc7d87ead3b761d5342aa02f3fcb8f692a73e679377`。
 
 #### 历史版本
 
 - **v2.1.0**：已补 tag `v2.1.0`（commit `6fa7aea`）与 GitHub Release，提供源码归档；当时没有发布 Windows 二进制。
 - **v2.1.1 / v2.1.2**：未单独发布，仓库历史中没有对应提交或版本号；v2.1.0 之后直接进入 v2.1.3。旧链接若指向这两个版本，请改用 v2.1.0 或 v2.1.3。
-- **v2.1.4**：当前 Windows zip、`SHA256SUMS.txt`、告示牌翻译与一键下载；v2.1.3 仍可在 Releases 历史中下载。
+- **v2.1.5**：当前 Windows zip、`SHA256SUMS.txt`、告示牌翻译与一键下载；v2.1.4 / v2.1.3 仍可在 Releases 历史中下载。
 
 ### 源码运行
 
@@ -167,7 +167,7 @@ docker run --rm -v "$PWD/output:/data" \
 
 | 入口 | 启动方式 | 适合 |
 | --- | --- | --- |
-| **Windows 单包** | 下载 Release 的 `MC-OSM-Generator-v2.1.4-windows.zip`，解压后双击 `MC-OSM-Generator.exe`；命令行用同目录的 `MC-OSM-CLI.exe` | Windows 10/11 最终用户，免 Python |
+| **Windows 单包** | 下载 Release 的 `MC-OSM-Generator-v2.1.5-windows.zip`，解压后双击 `MC-OSM-Generator.exe`；命令行用同目录的 `MC-OSM-CLI.exe` | Windows 10/11 最终用户，免 Python |
 | **Data Console** | 浏览器直接打开 `demo/app.html` | 选地块、核对面积/区块/MC 边界、导出 Blocks JSON 或 CLI 指令 |
 | **Streamlit** | `streamlit run app.py` | 地图框选、实时日志、zip / `.schem` / 预览图下载 |
 | **Desktop** | `python gui.py` 或双击启动器 | 批量队列、插件市场、SFTP、时光机、增量生成 |
