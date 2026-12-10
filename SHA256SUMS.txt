@@ -1,1 +1,1 @@
-76e40e7f313d5278307fe83429f7894bb8581a7077a5e30299bfd929717ae4f8  MC-OSM-Generator-v2.1.3-windows.zip
+09d09cc38516848bf6de8938434a5f3fd62d2c2ad1a473e6fc50ac25bace5576  MC-OSM-Generator-v2.1.4-windows.zip

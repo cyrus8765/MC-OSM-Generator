@@ -93,7 +93,7 @@ certutil -hashfile MC-OSM-Generator-v2.1.4-windows.zip SHA256
 shasum -a 256 MC-OSM-Generator-v2.1.4-windows.zip
 ```
 
-当前 zip 的 SHA-256：`76e40e7f313d5278307fe83429f7894bb8581a7077a5e30299bfd929717ae4f8`。
+当前 zip 的 SHA-256：`09d09cc38516848bf6de8938434a5f3fd62d2c2ad1a473e6fc50ac25bace5576`。
 
 #### 历史版本
 
