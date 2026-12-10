@@ -2,10 +2,11 @@
 
 本文件记录 MC-OSM-Generator 的主要版本变更。详细代码提交见 [GitHub Commits](https://github.com/cyrus8765/MC-OSM-Generator/commits/main)。
 
-## 文档修复 · 2026-12-10
+## 在线演示修复 · 2026-12-10
 
 - 恢复 Streamlit 在线演示短域名 `https://qo28wqgxb43y.streamlit.app`，README、GitHub 仓库 Website 与 Release 说明同步。
-- 标注冷启动 20–60 秒，避免把 “waking up” 误判为故障。
+- 重启 Streamlit Community Cloud 实例，恢复可交互页面；桌面与 `390×844` 移动视口实测均能进入地图与参数面板。应用日志无 Python Traceback，故障属于前端 WebSocket / 实例进程失联，不是生成内核报错。
+- README 增加冷启动与 `Code: 1ST / Received no response from server` 排查：先刷新、改用系统 Safari / Chrome、最后 `Manage app → Reboot`。
 
 ## v2.1.3 · PLUGIN CONFIG
 
