@@ -178,6 +178,12 @@ docker run --rm -v "$PWD/output:/data" \
 
 所有入口共用 `core.py`，参数语义与产物一致。Windows 单包只是把 Desktop 与 CLI 打包成免安装形式，不是另一套内核。
 
+### 公共网页入口
+
+- **项目主页（静态）**：[cyrus8765.github.io/MC-OSM-Generator](https://cyrus8765.github.io/MC-OSM-Generator/)，由 `main` 分支的 `/docs` 目录发布，只负责介绍、截图与下载，不运行生成器。
+- **在线演示（Streamlit）**：[qo28wqgxb43y.streamlit.app](https://qo28wqgxb43y.streamlit.app)，用于地图框选和 `map_size ≤ 128` 的轻量试玩；受公共实例资源限制，不承诺大图或长时间任务。
+- **本地 FastAPI UI**：运行 `uvicorn server:app --port 8000` 后访问 `http://127.0.0.1:8000`。仓库根目录的 `index.html` 需要 `ws://.../ws/generate`，**不能**直接交给 GitHub Pages 静态托管。
+
 ## 界面
 
 Streamlit 网页版：
