@@ -83,10 +83,25 @@ jobs:
           Get-Item MC-OSM-Generator-windows.zip |
             Format-List Name, Length, FullName
 
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash MC-OSM-Generator-windows.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  MC-OSM-Generator-windows.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
           name: MC-OSM-Generator-windows
           path: MC-OSM-Generator-windows.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
