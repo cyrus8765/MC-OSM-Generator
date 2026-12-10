@@ -14,6 +14,7 @@ OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯
 [![Windows](https://img.shields.io/badge/Windows-EXE-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-black?style=flat-square)](LICENSE)
 
+[**项目主页**](https://cyrus8765.github.io/MC-OSM-Generator/) ·
 [**Windows 下载**](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest) ·
 [**在线演示**](https://qo28wqgxb43y.streamlit.app) ·
 [**Data Console**](demo/app.html) ·
