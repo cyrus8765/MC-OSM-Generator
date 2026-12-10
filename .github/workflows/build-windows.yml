@@ -5,6 +5,15 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "core.py"
+      - "gui.py"
+      - "cli.py"
+      - "plugins/**"
+      - "MC-OSM-Generator.spec"
+      - "cli.spec"
+      - "requirements.txt"
+      - ".github/workflows/build-windows.yml"
 
 permissions:
   contents: read
