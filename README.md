@@ -328,7 +328,7 @@ python cli.py --bbox 47.3720,8.5380,47.3800,8.5480 \
   --size 64 --osm-json osm_zurich.json --no-stream --no-verify --quiet
 ```
 
-Windows 构建只有一个入口：GitHub Actions `build-windows`（Python 3.11 + `windows-latest`），一次构建 GUI / CLI 两个单文件、打包为 zip 并上传 Artifact。旧的 `build-exe.yml` 已移除；保留的 workflow 只在手动触发，或 `main` 上 `core.py` / `gui.py` / `cli.py` / `plugins/**` / `*.spec` / `requirements.txt` / workflow 自身变化时运行，纯文档提交不会再消耗 Windows 构建。发布流程见 [.github/workflows/build-windows.yml](.github/workflows/build-windows.yml)。
+Windows 构建只有一个入口：GitHub Actions `build-windows`（Python 3.11 + `windows-latest`），一次构建 GUI / CLI 两个单文件、打包为 zip 并上传 Artifact。旧的 `build-exe.yml` 已移除；保留的 workflow 只在手动触发，或 `main` 上 `core.py` / `gui.py` / `cli.py` / `plugins/**` / `plugins.json` / `assets/**` / `demo/**` / `*.spec` / `requirements.txt` / workflow 自身变化时运行，纯文档提交不会再消耗 Windows 构建。发布流程见 [.github/workflows/build-windows.yml](.github/workflows/build-windows.yml)。
 
 源码兼容性不只写在 badge 上：已用 **Python 3.10.12** 跑过 64 格离线冒烟（`osm_zurich.json`，`level.dat` + `region/r.0.0.mca` + `preview.png` 正常产出）。构建固定 3.11 是为了 Windows PyInstaller 产物稳定；源码用户按 `requirements.txt` 用 3.10+ 即可。
 
