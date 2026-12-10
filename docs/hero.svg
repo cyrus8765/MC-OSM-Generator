@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" role="img" aria-label="真实地图转 Minecraft 体素示意">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07101b"/>
+      <stop offset=".55" stop-color="#0a1523"/>
+      <stop offset="1" stop-color="#071018"/>
+    </linearGradient>
+    <linearGradient id="river" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b7e99"/>
+      <stop offset="1" stop-color="#0d4054"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22d3ee" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#35d39a" stop-opacity=".25"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#162538" stroke-width=".7"/>
+    </pattern>
+    <pattern id="gridBig" width="120" height="120" patternUnits="userSpaceOnUse">
+      <path d="M120 0H0V120" fill="none" stroke="#1b3048" stroke-width="1"/>
+    </pattern>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <g id="cube">
+      <polygon points="0,0 26,-15 52,0 26,15" fill="#35d39a"/>
+      <polygon points="0,0 0,26 26,41 26,15" fill="#137a63"/>
+      <polygon points="26,15 26,41 52,26 52,0" fill="#0d5949"/>
+      <polyline points="0,0 26,15 52,0" fill="none" stroke="#9af7da" stroke-opacity=".45" stroke-width="1"/>
+    </g>
+  </defs>
+
+  <rect width="800" height="500" fill="url(#bg)"/>
+  <rect width="800" height="500" fill="url(#grid)" opacity=".72"/>
+  <rect width="800" height="500" fill="url(#gridBig)" opacity=".55"/>
+
+  <!-- 左侧：真实地图 -->
+  <g>
+    <!-- 水系 -->
+    <path d="M78 -20 C120 90 70 170 138 250 C198 322 160 420 210 520" fill="none" stroke="url(#river)" stroke-width="30" stroke-linecap="round" opacity=".9"/>
+    <path d="M78 -20 C120 90 70 170 138 250 C198 322 160 420 210 520" fill="none" stroke="#3bc7d9" stroke-width="3" stroke-linecap="round" opacity=".65"/>
+    <!-- 公园 -->
+    <path d="M250 60 L345 45 L382 112 L330 160 L245 140 Z" fill="#102b27" stroke="#1a4a3e" stroke-width="1"/>
+    <path d="M250 315 L320 292 L356 348 L305 392 L240 366 Z" fill="#102a27" stroke="#1a4a3e" stroke-width="1"/>
+    <!-- 路网 -->
+    <g stroke="#31455f" stroke-width="4" opacity=".8" fill="none">
+      <path d="M-20 88 H410"/>
+      <path d="M-20 154 H410"/>
+      <path d="M-20 220 H410"/>
+      <path d="M-20 286 H410"/>
+      <path d="M-20 352 H410"/>
+      <path d="M-20 418 H410"/>
+      <path d="M45 -20 V470"/>
+      <path d="M118 -20 V470"/>
+      <path d="M192 -20 V470"/>
+      <path d="M266 -20 V470"/>
+      <path d="M340 -20 V470"/>
+    </g>
+    <g stroke="#4b6684" stroke-width="7" opacity=".75" fill="none">
+      <path d="M-20 188 C90 175 160 198 235 186 C300 175 355 190 420 178"/>
+      <path d="M150 -20 C165 75 152 130 168 188 C184 245 170 330 185 430"/>
+    </g>
+    <!-- 建筑块 -->
+    <g fill="#14243a" stroke="#263e58" stroke-width="1">
+      <rect x="55" y="102" width="38" height="26" rx="2"/>
+      <rect x="102" y="98" width="52" height="32" rx="2"/>
+      <rect x="205" y="104" width="46" height="28" rx="2"/>
+      <rect x="285" y="96" width="38" height="34" rx="2"/>
+      <rect x="56" y="236" width="44" height="30" rx="2"/>
+      <rect x="112" y="242" width="60" height="26" rx="2"/>
+      <rect x="210" y="230" width="50" height="34" rx="2"/>
+      <rect x="286" y="238" width="40" height="28" rx="2"/>
+      <rect x="56" y="300" width="40" height="34" rx="2"/>
+      <rect x="112" y="304" width="54" height="26" rx="2"/>
+      <rect x="214" y="300" width="56" height="30" rx="2"/>
+      <rect x="292" y="304" width="34" height="26" rx="2"/>
+    </g>
+    <g fill="#1b3049" stroke="#2e4b68" stroke-width="1">
+      <rect x="66" y="140" width="42" height="26" rx="2"/>
+      <rect x="124" y="142" width="46" height="24" rx="2"/>
+      <rect x="206" y="146" width="36" height="22" rx="2"/>
+      <rect x="274" y="140" width="48" height="28" rx="2"/>
+      <rect x="64" y="370" width="48" height="28" rx="2"/>
+      <rect x="128" y="366" width="40" height="32" rx="2"/>
+      <rect x="212" y="368" width="54" height="26" rx="2"/>
+      <rect x="282" y="372" width="42" height="24" rx="2"/>
+    </g>
+    <!-- 等高线 -->
+    <g fill="none" stroke="#223a50" stroke-width="1" opacity=".65">
+      <path d="M230 20 C290 38 330 30 400 55"/>
+      <path d="M232 44 C296 62 336 52 406 78"/>
+      <path d="M232 68 C300 86 340 76 410 102"/>
+    </g>
+    <!-- 选区 -->
+    <rect x="196" y="150" width="210" height="158" fill="#22d3ee" fill-opacity=".055" stroke="#22d3ee" stroke-width="2" stroke-dasharray="7 5"/>
+    <g fill="#22d3ee">
+      <rect x="191" y="145" width="12" height="12" rx="2"/>
+      <rect x="399" y="145" width="12" height="12" rx="2"/>
+      <rect x="191" y="301" width="12" height="12" rx="2"/>
+      <rect x="399" y="301" width="12" height="12" rx="2"/>
+    </g>
+    <g transform="translate(202,132)">
+      <rect width="168" height="24" rx="6" fill="#08131e" stroke="#1d5062"/>
+      <text x="10" y="16" fill="#9fe9f5" font-size="10" font-family="ui-monospace, monospace" letter-spacing=".08em">BBOX · 621m × 318m</text>
+    </g>
+  </g>
+
+  <!-- 连接线 -->
+  <path d="M410 230 C450 230 455 190 485 190" fill="none" stroke="url(#glow)" stroke-width="2" stroke-dasharray="5 6" opacity=".9"/>
+  <circle cx="410" cy="230" r="4" fill="#22d3ee"/>
+
+  <!-- 右侧：体素城市 -->
+  <g transform="translate(505 168) scale(1.18)">
+    <ellipse cx="60" cy="78" rx="95" ry="28" fill="#22d3ee" opacity=".08" filter="url(#soft)"/>
+    <use href="#cube" transform="translate(0,0)"/>
+      <use href="#cube" transform="translate(30,0)"/>
+      <use href="#cube" transform="translate(30,-26)"/>
+      <use href="#cube" transform="translate(60,0)"/>
+      <use href="#cube" transform="translate(60,-26)"/>
+      <use href="#cube" transform="translate(90,0)"/>
+      <use href="#cube" transform="translate(0,17)"/>
+      <use href="#cube" transform="translate(0,-9)"/>
+      <use href="#cube" transform="translate(30,17)"/>
+      <use href="#cube" transform="translate(30,-9)"/>
+      <use href="#cube" transform="translate(30,-35)"/>
+      <use href="#cube" transform="translate(60,17)"/>
+      <use href="#cube" transform="translate(60,-9)"/>
+      <use href="#cube" transform="translate(60,-35)"/>
+      <use href="#cube" transform="translate(90,17)"/>
+      <use href="#cube" transform="translate(90,-9)"/>
+      <use href="#cube" transform="translate(0,34)"/>
+      <use href="#cube" transform="translate(0,8)"/>
+      <use href="#cube" transform="translate(30,34)"/>
+      <use href="#cube" transform="translate(30,8)"/>
+      <use href="#cube" transform="translate(30,-18)"/>
+      <use href="#cube" transform="translate(30,-44)"/>
+      <use href="#cube" transform="translate(60,34)"/>
+      <use href="#cube" transform="translate(60,8)"/>
+      <use href="#cube" transform="translate(60,-18)"/>
+      <use href="#cube" transform="translate(90,34)"/>
+      <use href="#cube" transform="translate(0,51)"/>
+      <use href="#cube" transform="translate(30,51)"/>
+      <use href="#cube" transform="translate(30,25)"/>
+      <use href="#cube" transform="translate(60,51)"/>
+      <use href="#cube" transform="translate(90,51)"/>
+  </g>
+
+  <!-- HUD 标签 -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" letter-spacing=".12em">
+    <g transform="translate(24,22)">
+      <circle cx="4" cy="7" r="3.2" fill="#35d39a"/>
+      <text x="15" y="11" fill="#8fb2c9" font-size="9">OSM · REAL WORLD</text>
+    </g>
+    <g transform="translate(640,468)">
+      <text x="0" y="0" fill="#7e98ad" font-size="9">NBT / MCA</text>
+    </g>
+    <g transform="translate(492,74)">
+      <text x="0" y="0" fill="#6f8aa1" font-size="9">VOXEL · 1.20.4</text>
+    </g>
+  </g>
+</svg>

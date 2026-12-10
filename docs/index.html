@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MC-OSM-Generator · 把真实世界编译成 Minecraft 存档</title>
+<meta name="description" content="框选一块真实地块，直接编译成 Minecraft Java 1.20.4 可加载存档：OSM 路网 / 建筑 / 水系 + DEM 高程，纯 Python 直写 NBT/MCA。" />
+<meta property="og:title" content="MC-OSM-Generator · 把真实世界编译成 Minecraft 存档" />
+<meta property="og:description" content="OSM 路网 / 建筑 / 水系 + DEM 高程，纯 Python 直写 NBT/MCA；Windows GUI/CLI、告示牌翻译、一键打包。" />
+<meta property="og:image" content="./streamlit-live-20261210.png" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Cpath d='M12 44 24 18l10 18 8-12 10 20' fill='none' stroke='%2335d39a' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+<style>
+  :root {
+    --bg: #070a10;
+    --bg-soft: #0b101a;
+    --panel: #0f1521;
+    --panel-2: #121a29;
+    --line: rgba(148, 163, 184, .16);
+    --line-strong: rgba(148, 163, 184, .3);
+    --text: #e8eef9;
+    --muted: #93a1b8;
+    --muted-2: #6f7f96;
+    --cyan: #22d3ee;
+    --blue: #4f9cf9;
+    --green: #35d39a;
+    --amber: #f5c96a;
+    --danger: #ff7a7a;
+    --radius: 18px;
+    --max: 1180px;
+    --shadow: 0 24px 80px rgba(0, 0, 0, .45);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1100px 700px at 78% -10%, rgba(34, 211, 238, .14), transparent 60%),
+      radial-gradient(900px 600px at 6% 8%, rgba(79, 156, 249, .10), transparent 55%),
+      var(--bg);
+    color: var(--text);
+    font-family: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-decoration: none; }
+  img { max-width: 100%; display: block; }
+  .wrap { width: min(var(--max), calc(100% - 40px)); margin: 0 auto; }
+
+  /* ---------- nav ---------- */
+  header {
+    position: sticky; top: 0; z-index: 20;
+    backdrop-filter: blur(18px);
+    background: rgba(7, 10, 16, .76);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav {
+    height: 66px; display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 11px;
+    font-weight: 750; letter-spacing: .04em; font-size: 14px;
+  }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 9px;
+    background: linear-gradient(145deg, rgba(34,211,238,.22), rgba(53,211,154,.14));
+    border: 1px solid rgba(34,211,238,.35);
+    display: grid; place-items: center;
+    box-shadow: 0 0 24px rgba(34,211,238,.16);
+  }
+  .brand-mark svg { width: 18px; height: 18px; }
+  .brand span { color: var(--cyan); }
+  .nav-links { display: flex; align-items: center; gap: 25px; color: var(--muted); font-size: 13.5px; }
+  .nav-links a:hover { color: var(--text); }
+  .nav-cta {
+    color: var(--text) !important; border: 1px solid var(--line-strong);
+    padding: 8px 14px; border-radius: 10px; background: rgba(255,255,255,.035);
+  }
+  .nav-cta:hover { border-color: rgba(34,211,238,.55); background: rgba(34,211,238,.08); }
+
+  /* ---------- hero ---------- */
+  .hero { padding: 76px 0 58px; }
+  .hero-grid {
+    display: grid; grid-template-columns: 1.02fr 1.18fr; gap: 54px; align-items: center;
+  }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 9px;
+    font-size: 11px; letter-spacing: .16em; text-transform: uppercase;
+    color: var(--cyan); border: 1px solid rgba(34,211,238,.26);
+    background: rgba(34,211,238,.07); padding: 7px 11px; border-radius: 999px;
+  }
+  .eyebrow::before {
+    content: ""; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--green); box-shadow: 0 0 12px var(--green);
+  }
+  h1 {
+    margin: 22px 0 18px;
+    font-size: clamp(42px, 5.4vw, 72px);
+    line-height: 1.06; letter-spacing: -.045em; font-weight: 820;
+    text-wrap: balance;
+  }
+  h1 em {
+    font-style: normal;
+    background: linear-gradient(100deg, var(--cyan), var(--green) 55%, #9be7ff);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .lede { color: var(--muted); font-size: 16.5px; max-width: 570px; margin: 0 0 26px; }
+  .lede strong { color: var(--text); font-weight: 650; }
+  .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+    height: 45px; padding: 0 19px; border-radius: 11px;
+    font-size: 14px; font-weight: 680; letter-spacing: .01em;
+    border: 1px solid transparent; transition: .18s ease; white-space: nowrap;
+  }
+  .btn-primary {
+    color: #041014;
+    background: linear-gradient(100deg, var(--cyan), var(--green));
+    box-shadow: 0 10px 30px rgba(34,211,238,.2);
+  }
+  .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 14px 38px rgba(34,211,238,.3); }
+  .btn-ghost { color: var(--text); background: rgba(255,255,255,.035); border-color: var(--line-strong); }
+  .btn-ghost:hover { border-color: rgba(34,211,238,.5); background: rgba(34,211,238,.07); }
+  .hero-note { color: var(--muted-2); font-size: 12px; margin-top: 15px; }
+  .hero-note code { color: #b8c6da; }
+
+  .shot {
+    position: relative; border: 1px solid var(--line-strong); border-radius: 20px;
+    background: linear-gradient(160deg, rgba(255,255,255,.07), rgba(255,255,255,.015));
+    padding: 8px; box-shadow: var(--shadow);
+  }
+  .shot::before {
+    content: ""; position: absolute; inset: -1px; border-radius: 21px;
+    background: linear-gradient(120deg, rgba(34,211,238,.45), transparent 35%, transparent 65%, rgba(53,211,154,.35));
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor; mask-composite: exclude; padding: 1px; pointer-events: none;
+  }
+  .shot img { border-radius: 13px; aspect-ratio: 16/10; object-fit: cover; object-position: center top; }
+  .shot-bar {
+    display: flex; align-items: center; gap: 6px; padding: 4px 5px 8px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #31405a; }
+  .dot:nth-child(1) { background: #ff7a7a; }
+  .dot:nth-child(2) { background: #f5c96a; }
+  .dot:nth-child(3) { background: #35d39a; }
+  .shot-label { margin-left: auto; color: var(--muted-2); font-size: 10px; letter-spacing: .12em; }
+  .float-tag {
+    position: absolute; padding: 7px 10px; border-radius: 9px;
+    background: rgba(9, 14, 22, .86); border: 1px solid var(--line-strong);
+    font-size: 10.5px; letter-spacing: .1em; color: #c7d5e8; backdrop-filter: blur(8px);
+  }
+  .float-tag.one { top: 18px; left: -18px; color: var(--cyan); }
+  .float-tag.two { bottom: 22px; right: -14px; color: var(--green); }
+
+  .stats {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+    margin-top: 46px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+    background: var(--line);
+  }
+  .stat { background: rgba(10, 15, 24, .82); padding: 16px 18px; }
+  .stat b { display: block; font-size: 18px; letter-spacing: -.02em; }
+  .stat span { font-size: 11.5px; color: var(--muted-2); }
+
+  /* ---------- section ---------- */
+  section { padding: 72px 0; }
+  .sec-head { display: flex; align-items: end; justify-content: space-between; gap: 30px; margin-bottom: 30px; }
+  .kicker { color: var(--cyan); font-size: 11px; letter-spacing: .16em; text-transform: uppercase; margin-bottom: 9px; }
+  h2 { margin: 0; font-size: clamp(27px, 3.1vw, 40px); letter-spacing: -.035em; line-height: 1.15; }
+  .sec-head p { margin: 0; max-width: 470px; color: var(--muted); font-size: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .card {
+    background: linear-gradient(160deg, rgba(18, 26, 41, .92), rgba(12, 18, 29, .9));
+    border: 1px solid var(--line); border-radius: var(--radius); padding: 23px;
+    transition: .18s ease; position: relative; overflow: hidden;
+  }
+  .card::after {
+    content: ""; position: absolute; width: 150px; height: 150px; right: -55px; top: -55px;
+    background: radial-gradient(circle, rgba(34,211,238,.13), transparent 70%);
+    pointer-events: none;
+  }
+  .card:hover { border-color: rgba(34,211,238,.32); transform: translateY(-2px); }
+  .card .ico {
+    width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+    background: rgba(34,211,238,.08); border: 1px solid rgba(34,211,238,.2);
+    color: var(--cyan); font-size: 17px; margin-bottom: 16px;
+  }
+  .card h3 { margin: 0 0 7px; font-size: 16px; letter-spacing: -.01em; }
+  .card p { margin: 0; color: var(--muted); font-size: 13.2px; }
+  .card small { display: block; margin-top: 13px; color: var(--muted-2); font-size: 11.5px; }
+  .card small b { color: #c9d6e8; font-weight: 600; }
+
+  /* ---------- gallery ---------- */
+  .gallery { display: grid; grid-template-columns: 1fr; gap: 14px; }
+  .gallery figure { margin: 0; position: relative; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; background: #080d15; aspect-ratio: 16 / 9; }
+  .gallery img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+  .gallery figure.right img { object-position: right top; }
+  .gallery figcaption {
+    position: absolute; left: 12px; bottom: 12px; right: 12px;
+    padding: 9px 11px; border-radius: 9px; background: rgba(7, 10, 16, .82);
+    border: 1px solid var(--line); color: #c4d2e5; font-size: 11.5px; backdrop-filter: blur(8px);
+  }
+
+  /* ---------- boundary ---------- */
+  .boundary { background: linear-gradient(180deg, rgba(245, 201, 106, .035), transparent); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .boundary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .boundary .card { background: rgba(12, 18, 29, .7); }
+  .boundary .card .ico { color: var(--amber); background: rgba(245, 201, 106, .07); border-color: rgba(245, 201, 106, .2); }
+
+  /* ---------- start ---------- */
+  .start-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .step { display: flex; gap: 15px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: rgba(12, 18, 29, .68); }
+  .step .num {
+    flex: 0 0 28px; height: 28px; border-radius: 8px; display: grid; place-items: center;
+    background: rgba(34,211,238,.08); border: 1px solid rgba(34,211,238,.22);
+    color: var(--cyan); font-size: 12px; font-weight: 700;
+  }
+  .step h3 { margin: 1px 0 5px; font-size: 14px; }
+  .step p { margin: 0; color: var(--muted); font-size: 12.6px; }
+  .step code { color: #b9d8e8; font-size: 12px; }
+  .cmd {
+    margin-top: 10px; display: block; padding: 10px 12px; border-radius: 9px;
+    background: #070b12; border: 1px solid var(--line); color: #b8d8e8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px;
+    white-space: nowrap; overflow-x: auto;
+  }
+
+  /* ---------- footer ---------- */
+  footer { border-top: 1px solid var(--line); padding: 34px 0 44px; color: var(--muted-2); font-size: 12px; }
+  .foot { display: flex; align-items: center; justify-content: space-between; gap: 25px; flex-wrap: wrap; }
+  .foot-links { display: flex; gap: 18px; flex-wrap: wrap; }
+  .foot-links a:hover { color: var(--text); }
+  .foot-note { margin-top: 14px; max-width: 780px; }
+
+  @media (max-width: 980px) {
+    .hero-grid { grid-template-columns: 1fr; gap: 38px; }
+    .hero { padding-top: 54px; }
+    .grid-3, .boundary-grid { grid-template-columns: 1fr 1fr; }
+    .gallery { grid-template-columns: 1fr; }
+    .gallery figure.big { grid-row: auto; }
+  }
+  @media (max-width: 680px) {
+    .wrap { width: min(100% - 28px, var(--max)); }
+    .nav-links a:not(.nav-cta) { display: none; }
+    .stats { grid-template-columns: 1fr 1fr; }
+    .grid-3, .boundary-grid, .start-grid { grid-template-columns: 1fr; }
+    .sec-head { display: block; }
+    .sec-head p { margin-top: 12px; }
+    .float-tag.one { left: 8px; top: 10px; }
+    .float-tag.two { right: 8px; bottom: 10px; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="./">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64" fill="none"><path d="M8 46 23 15l11 22 8-13 14 22" stroke="#35d39a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+      MC-OSM <span>GENERATOR</span>
+    </a>
+    <nav class="nav-links" aria-label="主导航">
+      <a href="#features">能力</a>
+      <a href="#screens">界面</a>
+      <a href="#boundary">边界</a>
+      <a href="#start">开始</a>
+      <a class="nav-cta" href="https://github.com/cyrus8765/MC-OSM-Generator" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero-grid">
+        <div>
+          <div class="eyebrow">Open Source · Minecraft Java 1.20.4</div>
+          <h1>把真实世界，<br><em>编译成 Minecraft 存档</em></h1>
+          <p class="lede">
+            框选一块真实地块，直接编译成可加载存档：<strong>OSM 路网 / 建筑 / 水系 + DEM 高程</strong>，
+            纯 Python 直写 NBT/MCA。Windows GUI 与 CLI 都在一个 zip 里，告示牌名称还能翻成中文。
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="https://qo28wqgxb43y.streamlit.app" target="_blank" rel="noopener">在线试玩 →</a>
+            <a class="btn btn-ghost" href="https://github.com/cyrus8765/MC-OSM-Generator/releases/latest" target="_blank" rel="noopener">下载 Windows 版</a>
+            <a class="btn btn-ghost" href="https://github.com/cyrus8765/MC-OSM-Generator" target="_blank" rel="noopener">查看源码</a>
+          </div>
+          <div class="hero-note">Windows 单包 · GUI + CLI · 约 114 MB · 公开演示 map_size 上限 128</div>
+        </div>
+
+        <div class="shot">
+          <div class="shot-bar"><i class="dot"></i><i class="dot"></i><i class="dot"></i><span class="shot-label">OSM → NBT · PIPELINE</span></div>
+          <img src="./hero.svg" alt="真实地图选区转 Minecraft 体素城市的示意图" />
+          <span class="float-tag two">DEM · TERRAIN</span>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><b>1.20.4</b><span>Java 存档格式</span></div>
+        <div class="stat"><b>纯 Python</b><span>直写 NBT / MCA</span></div>
+        <div class="stat"><b>GUI + CLI</b><span>Windows 单包</span></div>
+        <div class="stat"><b>ODbL</b><span>OSM 数据署名</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="kicker">What it does</div>
+          <h2>不是地图截图，是可进入的世界</h2>
+        </div>
+        <p>从真实地理数据到方块地形，链路里每一步都能复现；不是把卫星图贴在地面上。</p>
+      </div>
+
+      <div class="grid-3">
+        <article class="card">
+          <div class="ico">◈</div>
+          <h3>真实路网、建筑与水系</h3>
+          <p>读取 OSM 的 way / relation，按 Web Mercator 投影铺进方块坐标；道路、水面、公园与建筑占地分别处理。</p>
+          <small><b>不是</b>随机噪声地图；每一栋楼都有真实轮廓。</small>
+        </article>
+        <article class="card">
+          <div class="ico">文</div>
+          <h3>告示牌名称翻译</h3>
+          <p>建筑名与地铁站名优先读 OSM 的 <code>name:zh</code> / <code>name:en</code> 标签；缺标签才调用离线或在线翻译器。</p>
+          <small><b>默认关闭</b>；失败保留原文，不会中断生成。</small>
+        </article>
+        <article class="card">
+          <div class="ico">↓</div>
+          <h3>一键交付完整包</h3>
+          <p>world 文件夹、<code>preview.png</code>、可选 <code>.schem</code> 与安装说明打成一个 zip；桌面端和网页端都有入口。</p>
+          <small><b>Windows</b> 下载即用；源码用户也能跑 CLI。</small>
+        </article>
+        <article class="card">
+          <div class="ico">⌁</div>
+          <h3>流式大图，不炸内存</h3>
+          <p>按 Region 分块写入，生成过程带动态预览；大地图不必一次性把所有区块塞进内存。</p>
+          <small><b>2048</b> 是 16 个 Region，不是 16,384 个。</small>
+        </article>
+        <article class="card">
+          <div class="ico">▦</div>
+          <h3>插件市场</h3>
+          <p>插件可以在生成流程里加建筑、玩法或数据源；市场索引、语法检查与可选 SHA-256 校验都已接好。</p>
+          <small><b>异常隔离 ≠ 沙箱</b>；只安装可信来源的插件。</small>
+        </article>
+        <article class="card">
+          <div class="ico">✓</div>
+          <h3>可复现的发布</h3>
+          <p>GitHub Actions 构建 Windows 单包，Release 附带 <code>SHA256SUMS.txt</code>；命令行下载会自动校验。</p>
+          <small><b>当前版本</b> v2.1.5；源码兼容 Python 3.10+。</small>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="screens">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="kicker">Screens</div>
+          <h2>桌面端一瞥</h2>
+        </div>
+        <p>插件市场、批量任务与本地生成都在同一个窗口里；网页端负责地图框选与实时日志。</p>
+      </div>
+
+      <div class="gallery">
+        <figure>
+          <img src="./ui-plugin-market.png" alt="MC-OSM 插件市场界面" loading="lazy" />
+          <figcaption>Plugin Market · 索引、安装与启停；桌面端与 Streamlit 共用同一套插件清单</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="boundary" id="boundary">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="kicker">Honest limits</div>
+          <h2>先把边界说清楚</h2>
+        </div>
+        <p>这些不是“以后再说”的坑，而是当前版本已经明确的限制。</p>
+      </div>
+
+      <div class="boundary-grid">
+        <article class="card">
+          <div class="ico">◌</div>
+          <h3>2048 不是无限大</h3>
+          <p>2048×2048 方块 = 128×128 区块 = <b>16 个 Region</b>，不是 16,384 个。再大的图请用桌面端或 CLI 分块生成。</p>
+        </article>
+        <article class="card">
+          <div class="ico">△</div>
+          <h3>插件没有 OS 级沙箱</h3>
+          <p>插件在进程内运行，只有异常隔离。它能读取本地文件、发网络请求；不要安装来源不明的 <code>.py</code>。</p>
+        </article>
+        <article class="card">
+          <div class="ico">◐</div>
+          <h3>在线演示是演示</h3>
+          <p>公开 Streamlit 实例把 <code>map_size</code> 上限压到 128，避免被大 bbox 占满 CPU；需要完整尺寸请下载桌面版。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="start">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="kicker">Get started</div>
+          <h2>选一条最短路径</h2>
+        </div>
+        <p>不想装 Python 就直接下载；想改代码就从源码跑。</p>
+      </div>
+
+      <div class="start-grid">
+        <div class="step">
+          <div class="num">01</div>
+          <div>
+            <h3>Windows：下载即用</h3>
+            <p>打开 Releases 下载 <code>MC-OSM-Generator-v2.1.5-windows.zip</code>，解压后双击 <code>MC-OSM-Generator.exe</code>。</p>
+            <span class="cmd">certutil -hashfile MC-OSM-Generator-v2.1.5-windows.zip SHA256</span>
+          </div>
+        </div>
+        <div class="step">
+          <div class="num">02</div>
+          <div>
+            <h3>在线：先框一块地</h3>
+            <p>打开 Streamlit 演示，在地图左上角用矩形工具框选，再点“开始生成”。公开实例上限 128 格。</p>
+            <a class="cmd" href="https://qo28wqgxb43y.streamlit.app" target="_blank" rel="noopener">qo28wqgxb43y.streamlit.app →</a>
+          </div>
+        </div>
+        <div class="step">
+          <div class="num">03</div>
+          <div>
+            <h3>CLI：下载并校验</h3>
+            <p>已经有 Python 环境时，用命令行抓最新 Windows 包，自动读取 <code>SHA256SUMS.txt</code> 比对。</p>
+            <span class="cmd">python cli.py --download-latest .</span>
+          </div>
+        </div>
+        <div class="step">
+          <div class="num">04</div>
+          <div>
+            <h3>源码：本地跑 GUI / Web</h3>
+            <p>安装依赖后启动桌面端或 Streamlit；两个入口共用 <code>core.py</code> 生成内核。</p>
+            <span class="cmd">pip install -r requirements.txt</span>
+            <span class="cmd">python gui.py  ·  streamlit run app.py</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot">
+      <div>© 2026 MC-OSM-Generator · MIT License</div>
+      <div class="foot-links">
+        <a href="https://github.com/cyrus8765/MC-OSM-Generator" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/cyrus8765/MC-OSM-Generator/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/cyrus8765/MC-OSM-Generator/blob/main/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/cyrus8765/MC-OSM-Generator/issues" target="_blank" rel="noopener">Issues</a>
+      </div>
+    </div>
+    <div class="foot-note">
+      地图数据 © OpenStreetMap contributors，按 ODbL 许可使用。Minecraft 是 Mojang Studios 的商标；
+      本项目与 Mojang / Microsoft 无隶属关系。
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>
