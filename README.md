@@ -15,10 +15,12 @@ OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯
 [![License](https://img.shields.io/badge/license-MIT-black?style=flat-square)](LICENSE)
 
 [**Windows 下载**](https://github.com/cyrus8765/MC-OSM-Generator/releases/latest) ·
-[**在线演示**](https://mc-osm-generator-gtkow3q74wqo28wqgxb43y.streamlit.app) ·
+[**在线演示**](https://qo28wqgxb43y.streamlit.app) ·
 [**Data Console**](demo/app.html) ·
 [**插件仓库**](https://github.com/cyrus8765/MC-OSM-Plugins) ·
 [**更新日志**](CHANGELOG.md)
+
+> 在线演示运行在 Streamlit Community Cloud。实例休眠后首次访问会显示 “waking up”，通常等待 20–60 秒即可进入；若超过 2 分钟仍空白，请提 Issue。
 
 <img src="docs/ui-streamlit.png" width="920" alt="MC-OSM-Generator Streamlit 界面">
 
