@@ -26,6 +26,41 @@ from streamlit_folium import st_folium
 import core
 
 
+def _env_int(name, default, minimum, maximum):
+    """读取整数环境变量，非法值回退默认值，并夹到安全区间。"""
+    try:
+        value = int(os.getenv(name, str(default)) or default)
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+def _env_float(name, default, minimum, maximum):
+    """读取浮点环境变量，非法值回退默认值，并夹到安全区间。"""
+    try:
+        value = float(os.getenv(name, str(default)) or default)
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+# Streamlit 公共演示默认只开放 128 格；本地可用环境变量放宽到 512。
+DEMO_MAX_MAP_SIZE = _env_int("MC_OSM_DEMO_MAX_SIZE", 128, 64, 512)
+# 选区面积上限，默认 400 km²（约 20 km × 20 km），防止超大 bbox 拉爆 Overpass。
+DEMO_MAX_BBOX_KM2 = _env_float("MC_OSM_DEMO_MAX_BBOX_KM2", 400.0, 1.0, 50000.0)
+
+
+def _demo_password():
+    """优先读环境变量，其次读 Streamlit secrets；没配置就返回空字符串。"""
+    password = os.getenv("MC_OSM_DEMO_PASSWORD", "")
+    if password:
+        return password
+    try:
+        return str(st.secrets.get("DEMO_PASSWORD", "") or "")
+    except Exception:
+        return ""
+
+
 
 # ============================================================================
 # 赛博朋克深色主题（纯 CSS 注入，不改任何业务逻辑）
@@ -333,6 +368,20 @@ st.set_page_config(page_title="MC-OSM-Generator · 现实世界转 Minecraft",
 apply_theme()
 
 
+DEMO_PASSWORD = _demo_password()
+if DEMO_PASSWORD and not st.session_state.get("demo_unlocked"):
+    st.markdown("### 🔒 在线演示访问口令")
+    st.caption("该公开实例已启用访问口令；口令由部署者在 `DEMO_PASSWORD` 中配置。")
+    _pwd = st.text_input("访问口令", type="password", key="demo_password_input")
+    if st.button("进入演示", type="primary", use_container_width=True):
+        if _pwd == DEMO_PASSWORD:
+            st.session_state["demo_unlocked"] = True
+            st.rerun()
+        else:
+            st.error("口令不正确。")
+    st.stop()
+
+
 DEFAULT_CENTER = (47.3704, 8.5410)
 DEFAULT_ZOOM = 16
 LOG_KEEP = 10
@@ -442,6 +491,12 @@ def bbox_meters(bbox):
     w = abs(east - west) * 111320.0 * math.cos(lat)
     h = abs(north - south) * 110540.0
     return w, h
+
+
+def bbox_km2(bbox):
+    """选区面积（km²），用于公开演示的配额检查。"""
+    width_m, height_m = bbox_meters(bbox)
+    return (width_m / 1000.0) * (height_m / 1000.0)
 
 
 # ============================================================================
@@ -572,9 +627,14 @@ with right:
                               help=".minecraft/saves 目录，生成时会在这里建世界文件夹")
     world_name = st.text_input("世界名称", value="OSMWorld")
 
-    map_size = st.number_input("地图尺寸 map_size", min_value=64, max_value=256,
-                               value=100, step=16,
-                               help="方块边长，内部会补齐到 16 的倍数")
+    map_size = st.number_input("地图尺寸 map_size", min_value=64,
+                               max_value=DEMO_MAX_MAP_SIZE,
+                               value=min(100, DEMO_MAX_MAP_SIZE), step=16,
+                               help="方块边长，内部会补齐到 16 的倍数；"
+                                    "在线演示上限 %d 格，本地可用 MC_OSM_DEMO_MAX_SIZE 放宽"
+                                    % DEMO_MAX_MAP_SIZE)
+    st.caption("演示实例上限 %d 格、选区约 %.0f km²；需要更大规模请用桌面版或 CLI。"
+               % (DEMO_MAX_MAP_SIZE, DEMO_MAX_BBOX_KM2))
 
     use_osm = st.checkbox("生成 OSM 建筑（use_osm）", value=True)
     schem_on = st.checkbox("导出为投影文件 (.schem)", value=False,
@@ -608,6 +668,10 @@ with right:
     if clicked:
         if not bbox:
             st.warning("请先在地图上框选一个矩形范围。")
+        elif bbox_km2(bbox) > DEMO_MAX_BBOX_KM2:
+            st.warning("选区约 %.0f km²，超过演示实例的 %.0f km² 上限；"
+                       "请缩小范围，或改用桌面版 / CLI。"
+                       % (bbox_km2(bbox), DEMO_MAX_BBOX_KM2))
         elif not (saves_dir or "").strip():
             st.warning("请填写存档路径。")
         elif not (world_name or "").strip():

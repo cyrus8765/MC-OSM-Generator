@@ -25,6 +25,7 @@ OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯
 > - 首次访问显示 “This will take just a sec! Your app is waking up!”：实例在冷启动，等 20–60 秒，不要连续刷新。
 > - 出现 “Huh. This isn’t supposed to happen.” / `Received no response from server` / `Code: 1ST`：这是 Streamlit 前端与实例的 WebSocket 断开，不是地图生成报错。先刷新一次；仍失败请在系统浏览器（Safari / Chrome）打开，不要用聊天软件内置浏览器；最后在右下角 “Manage app” → “Reboot” 重启实例。
 > - 公开演示是单实例，多个访客的生成任务会串行排队；生成过程中不要锁屏或把页面切到后台，完成后临时 Region 缓存会自动清理。
+> - 演示实例默认限制 `map_size=128`、选区约 `400 km²`，并支持 `DEMO_PASSWORD` 访问口令；需要 1024 / 2048 格请用桌面版、CLI 或 Docker，不要拿公共实例跑大图。
 
 <img src="docs/ui-streamlit.png" width="920" alt="MC-OSM-Generator Streamlit 界面">
 
@@ -46,7 +47,7 @@ OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯
 - **真实世界，不是随机城市。** 每条路、每栋楼、每段河岸都来自 OSM 数据；生成结果可以回到地图上核对。
 - **原版存档，不是套壳编辑器。** NBT 标签、调色板位压缩、section 索引、区块坐标全部由 `core.py` 手写，产物直接进游戏。
 - **可以扩建，不是一次性覆盖。** `incremental=True` 保留旧非空气方块与容器；`fit_existing` 平滑新老地形接缝；覆盖前自动备份最近 5 份 `.mca`。
-- **从桌面到服务器，一条链路。** Windows 双 EXE、GUI 批量队列、CLI、FastAPI、Streamlit、Docker 无头模式共用同一个内核。
+- **从桌面到服务器，一条链路。** Windows 单包双入口（GUI / CLI）、GUI 批量队列、CLI、FastAPI、Streamlit、Docker 无头模式共用同一个内核。
 
 ---
 
@@ -60,7 +61,7 @@ OSM 提供路网、建筑、水系与城市设施，DEM 提供真实地形；纯
 MC-OSM-Generator-v2.1.3-windows.zip
 ```
 
-解压后得到两个独立单文件：
+Release 的 Windows 包只有一个：`MC-OSM-Generator-v2.1.3-windows.zip`（另有 `SHA256SUMS.txt` 校验文件，不是第二个 EXE 包）。**不是两个独立 EXE 下载**；解压这个 zip 后得到两个独立单文件：
 
 | 文件 | 用途 |
 | --- | --- |
@@ -70,6 +71,28 @@ MC-OSM-Generator-v2.1.3-windows.zip
 不需要安装 Python。首次启动会在 EXE 同级目录释放 `plugins/`、`plugins.json` 与 `plugins/config.json`，断网也能看到官方插件。
 
 > 当前构建未做代码签名，Windows 首次运行可能提示“未知发布者”。确认文件来自本仓库 Release 后，选择“更多信息 → 仍要运行”。
+
+#### 校验下载包
+
+Release 同时提供 `SHA256SUMS.txt`。Windows 自带 `certutil`，在下载目录执行：
+
+```bat
+certutil -hashfile MC-OSM-Generator-v2.1.3-windows.zip SHA256
+```
+
+把输出的 64 位哈希与 `SHA256SUMS.txt` 中的值逐字比对；macOS / Linux 用：
+
+```bash
+shasum -a 256 MC-OSM-Generator-v2.1.3-windows.zip
+```
+
+当前 zip 的 SHA-256：`76e40e7f313d5278307fe83429f7894bb8581a7077a5e30299bfd929717ae4f8`。
+
+#### 历史版本
+
+- **v2.1.0**：已补 tag `v2.1.0`（commit `6fa7aea`）与 GitHub Release，提供源码归档；当时没有发布 Windows 二进制。
+- **v2.1.1 / v2.1.2**：未单独发布，仓库历史中没有对应提交或版本号；v2.1.0 之后直接进入 v2.1.3。旧链接若指向这两个版本，请改用 v2.1.0 或 v2.1.3。
+- **v2.1.3**：当前 Windows zip、`SHA256SUMS.txt` 与在线演示。
 
 ### 源码运行
 
@@ -137,7 +160,7 @@ docker run --rm -v "$PWD/output:/data" \
 
 | 入口 | 启动方式 | 适合 |
 | --- | --- | --- |
-| **Windows EXE** | 下载 Release zip，解压后双击 `MC-OSM-Generator.exe`；命令行用 `MC-OSM-CLI.exe` | Windows 10/11 最终用户，免 Python |
+| **Windows 单包** | 下载 Release 的 `MC-OSM-Generator-v2.1.3-windows.zip`，解压后双击 `MC-OSM-Generator.exe`；命令行用同目录的 `MC-OSM-CLI.exe` | Windows 10/11 最终用户，免 Python |
 | **Data Console** | 浏览器直接打开 `demo/app.html` | 选地块、核对面积/区块/MC 边界、导出 Blocks JSON 或 CLI 指令 |
 | **Streamlit** | `streamlit run app.py` | 地图框选、实时日志、zip / `.schem` / 预览图下载 |
 | **Desktop** | `python gui.py` 或双击启动器 | 批量队列、插件市场、SFTP、时光机、增量生成 |
@@ -145,7 +168,7 @@ docker run --rm -v "$PWD/output:/data" \
 | **FastAPI** | `uvicorn server:app --port 8000` | 自定义前端、WebSocket 进度推送 |
 | **Docker** | `docker run ... mc-osm-generator` | 无头服务器、定时任务、NAS |
 
-所有入口共用 `core.py`，参数语义与产物一致。Windows EXE 只是把 Desktop 与 CLI 打包成免安装形式，不是另一套内核。
+所有入口共用 `core.py`，参数语义与产物一致。Windows 单包只是把 Desktop 与 CLI 打包成免安装形式，不是另一套内核。
 
 ## 界面
 
@@ -244,7 +267,7 @@ DEM 先做双线性采样，再映射到 Y 轴；边缘 taper 收敛，避免“
 - `incremental=True` 会跳过逐格自检：旧存档里的玩家方块本来就不在本次预期中。
 - Data Console 的 Blocks JSON 有硬上限：300,000 个方块 / 80,000 个地形柱，超出会截断并提示。
 - 默认目标为 Java Edition 1.20.4；区块格式面向 1.16+。Create 工厂写入 `create:*` 方块，需要 Create 模组才能正常显示。
-- Windows EXE 未签名，可能出现 SmartScreen 提示；Release 页面提供 SHA-256 供校验。
+- Windows EXE 未签名，可能出现 SmartScreen 提示；Release 提供 `SHA256SUMS.txt`，用 `certutil -hashfile <zip> SHA256` 核对后再运行。
 
 ---
 
@@ -305,7 +328,9 @@ python cli.py --bbox 47.3720,8.5380,47.3800,8.5480 \
   --size 64 --osm-json osm_zurich.json --no-stream --no-verify --quiet
 ```
 
-Windows 构建由 GitHub Actions `build-windows` 完成：Python 3.11 + `windows-latest`，产出 GUI / CLI 两个单文件，打包为 zip 并上传 Artifact。发布流程见 [.github/workflows/build-windows.yml](.github/workflows/build-windows.yml)。
+Windows 构建只有一个入口：GitHub Actions `build-windows`（Python 3.11 + `windows-latest`），一次构建 GUI / CLI 两个单文件、打包为 zip 并上传 Artifact。旧的 `build-exe.yml` 已移除，避免 tag 与 main 双触发重复消耗 Actions。发布流程见 [.github/workflows/build-windows.yml](.github/workflows/build-windows.yml)。
+
+源码兼容性不只写在 badge 上：已用 **Python 3.10.12** 跑过 64 格离线冒烟（`osm_zurich.json`，`level.dat` + `region/r.0.0.mca` + `preview.png` 正常产出）。构建固定 3.11 是为了 Windows PyInstaller 产物稳定；源码用户按 `requirements.txt` 用 3.10+ 即可。
 
 ---
 
@@ -344,7 +369,7 @@ Windows 构建由 GitHub Actions `build-windows` 完成：Python 3.11 + `windows
 
 | Entry | How to start | Best for |
 | --- | --- | --- |
-| Windows EXE | Download the Release zip, unzip, run `MC-OSM-Generator.exe` or `MC-OSM-CLI.exe` | End users without Python |
+| Windows bundle | Download the Release zip, unzip, run `MC-OSM-Generator.exe` or `MC-OSM-CLI.exe` | End users without Python |
 | Data Console | Open `demo/app.html` | Choosing a bbox, checking area/chunks, exporting Blocks JSON |
 | Streamlit | `streamlit run app.py` | Quick visual demo with live logs |
 | Desktop | `python gui.py` | Batch queue, plugin market, SFTP, backups |

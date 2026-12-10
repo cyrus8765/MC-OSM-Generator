@@ -2,6 +2,15 @@
 
 本文件记录 MC-OSM-Generator 的主要版本变更。详细代码提交见 [GitHub Commits](https://github.com/cyrus8765/MC-OSM-Generator/commits/main)。
 
+## 发布整理 · 2026-12-10
+
+- Release 资产说明修正：只有一个 `MC-OSM-Generator-v2.1.3-windows.zip`，内含 GUI / CLI 两个单文件，不再写“双 EXE 可直接分发”。
+- 补 `v2.1.0` tag 与 Release（commit `6fa7aea`，源码归档）；`v2.1.1` / `v2.1.2` 未单独发布，历史中没有对应提交或版本号，不补假 tag。
+- 移除重复的 `build-exe.yml`，唯一构建入口为 `build-windows.yml`：main 与手动触发，一次构建 GUI / CLI 两个 EXE。
+- 新增 `SHA256SUMS.txt` Release 资产，并在 README / Release 正文加入 `certutil -hashfile ... SHA256` 校验命令。
+- Streamlit 演示：`map_size` 上限 256 → 128，选区默认限制 400 km²；支持 `MC_OSM_DEMO_MAX_SIZE`、`MC_OSM_DEMO_MAX_BBOX_KM2` 与 `DEMO_PASSWORD`。
+- Python 3.10.12 源码冒烟通过：64 格离线生成产出 `level.dat`、`region/r.0.0.mca` 与 `preview.png`。
+
 ## 在线演示修复 · 2026-12-10
 
 - 恢复 Streamlit 在线演示短域名 `https://qo28wqgxb43y.streamlit.app`，README、GitHub 仓库 Website 与 Release 说明同步。
@@ -20,7 +29,7 @@
 - 全局异常拦截：Tk 回调、主线程、子线程异常统一写入 `crash_log.txt` 并弹出错误提示。
 - 队列暂停 / 跳过：`⏸️ 暂停队列` 与 `⏹️ 跳过`，通过 `GenerationCancelled` 协作式中断。
 - 官方插件参数：跑酷方块/间隔/高度/上限、星图高度/缩放/末地烛、大逃杀箱子数量/信标/战利品主题。
-- Windows 双 EXE 发布：`MC-OSM-Generator.exe` + `MC-OSM-CLI.exe`，内置插件与主题资源。
+- Windows 单包发布：一个 zip 内含 `MC-OSM-Generator.exe` + `MC-OSM-CLI.exe`，内置插件与主题资源。
 
 ## v2.1.0 · STREAMING EXPORT
 
