@@ -2,6 +2,11 @@
 
 本文件记录 MC-OSM-Generator 的主要版本变更。详细代码提交见 [GitHub Commits](https://github.com/cyrus8765/MC-OSM-Generator/commits/main)。
 
+## 文档修复 · 2026-12-10
+
+- 恢复 Streamlit 在线演示短域名 `https://qo28wqgxb43y.streamlit.app`，README、GitHub 仓库 Website 与 Release 说明同步。
+- 标注冷启动 20–60 秒，避免把 “waking up” 误判为故障。
+
 ## v2.1.3 · PLUGIN CONFIG
 
 **2026-12-10**
