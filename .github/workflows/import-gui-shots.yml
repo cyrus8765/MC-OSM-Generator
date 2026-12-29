@@ -1,0 +1,37 @@
+name: import-gui-shots
+
+on:
+  push:
+    paths:
+      - .github/workflows/import-gui-shots.yml
+
+permissions:
+  contents: write
+  pages: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: download screenshots
+        run: |
+          mkdir -p docs
+          curl -fsSL --retry 3 -o docs/gui-desktop-home.webp https://aka.doubaocdn.com/s/rEgsMWZOW6
+          curl -fsSL --retry 3 -o docs/gui-desktop-preview.webp https://aka.doubaocdn.com/s/JnXs3L4P4C
+          curl -fsSL --retry 3 -o docs/gui-satellite-compare.webp https://aka.doubaocdn.com/s/sCu1O5VTrC
+          file docs/gui-desktop-home.webp docs/gui-desktop-preview.webp docs/gui-satellite-compare.webp
+      - name: patch readme and landing page
+        run: python3 .github/scripts/import_gui_shots.py
+      - name: commit screenshots
+        run: |
+          git config user.name "cyrus8765"
+          git config user.email "cyrus8765@users.noreply.github.com"
+          git add README.md docs/index.html docs/gui-desktop-home.webp docs/gui-desktop-preview.webp docs/gui-satellite-compare.webp
+          git diff --cached --quiet || git commit -m "docs: add desktop GUI screenshots (home, preview, satellite compare)"
+          git push
+      - name: trigger pages build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/pages/builds" || true
